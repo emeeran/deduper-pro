@@ -35,8 +35,8 @@ struct Ui {
     fix_btn: gtk::Button,
     body_stack: gtk::Stack,
     preview: Preview,
-    _selection: gtk::SingleSelection,
-    similar_check: gtk::CheckButton,
+    selection: gtk::SingleSelection,
+    similar_check: gtk::Switch,
     /// Undo snapshot of the last action: (batch id, result, selection).
     snapshot: RefCell<Option<(i64, Rc<ScanResult>, Selection)>>,
 }
@@ -140,8 +140,18 @@ impl Ui {
 
     fn refresh_group(&self, gi: usize) {
         if let Some(&(start, n)) = self.ranges.borrow().get(&gi) {
-            self.store.items_changed(start, n, n);
+            // Fresh objects force a rebind: GTK reuses row widgets for identical items, so a bare
+            // items_changed() would leave stale checkboxes on screen.
+            let rows = self.rows.borrow();
+            let objs: Vec<glib::BoxedAnyObject> = rows[start as usize..(start + n) as usize].iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
+            drop(rows);
+            self.store.splice(start, n, &objs);
         }
+    }
+
+    fn refresh_all(&self) {
+        let objs: Vec<glib::BoxedAnyObject> = self.rows.borrow().iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
+        self.store.splice(0, self.store.n_items(), &objs);
     }
 
     fn update_summary(&self, app: &App) {
@@ -219,7 +229,17 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     pop_title.set_xalign(0.0);
     pop_title.set_margin_bottom(4);
     pop_box.append(&pop_title);
-    let similar_check = gtk::CheckButton::with_label("Also select in similar groups");
+    let similar_check = gtk::Switch::new();
+    similar_check.set_valign(gtk::Align::Center);
+    similar_check.update_property(&[gtk::accessible::Property::Label("Also select in similar groups")]);
+    let similar_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let similar_lbl = gtk::Label::new(Some("Also select in similar groups"));
+    similar_lbl.set_hexpand(true);
+    similar_lbl.set_xalign(0.0);
+    similar_row.set_margin_top(6);
+    similar_row.set_margin_start(6);
+    similar_row.append(&similar_lbl);
+    similar_row.append(&similar_check);
     let popover = gtk::Popover::new();
     let none_btn = gtk::Button::with_label("Select None");
     let filter = gtk::DropDown::from_strings(&["All types", "Documents", "Ebooks", "Photos", "Videos", "Music", "Other"]);
@@ -270,7 +290,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         fix_btn: fix_btn.clone(),
         body_stack: body_stack.clone(),
         preview,
-        _selection: selection.clone(),
+        selection: selection.clone(),
         similar_check: similar_check.clone(),
         snapshot: RefCell::new(None),
     });
@@ -330,7 +350,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     }
     pop_box.append(&folder_btn);
     pop_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    pop_box.append(&similar_check);
+    pop_box.append(&similar_row);
     let sim_note = gtk::Label::new(Some("Similar files are not identical. Check the preview first."));
     sim_note.add_css_class("caption");
     sim_note.add_css_class("dim-label");
@@ -343,7 +363,10 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     {
         let app2 = app.clone();
         let ui2 = ui.clone();
-        similar_check.connect_toggled(move |c| {
+        similar_check.connect_active_notify(move |c| {
+            if ui2.updating.get() {
+                return;
+            }
             app2.state.borrow_mut().include_similar = c.is_active();
             let rules = app2.state.borrow().rules.clone();
             apply_rules(&app2, &ui2, rules);
@@ -357,7 +380,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
                 let mut s = app2.state.borrow_mut();
                 s.sel.marked.iter_mut().for_each(|m| *m = false);
             }
-            ui2.store.items_changed(0, ui2.store.n_items(), ui2.store.n_items());
+            ui2.refresh_all();
             ui2.update_summary(&app2);
         });
     }
@@ -417,12 +440,21 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     outer.append(&body_stack);
     outer.append(&action_bar);
 
+    install_space_toggle(app, &ui);
+
     // Preview follows the selected row.
     {
         let app2 = app.clone();
         let ui2 = ui.clone();
+        let cv2 = cv.clone();
         selection.connect_selected_item_notify(move |sel| {
             if let Some(Row::File(g, f)) = sel.selected_item().and_then(|o| row_of(&o)) {
+                // Keep keyboard focus with the list (e.g. when a screen reader selects a row) so
+                // Space toggles the highlighted file; never steal it from the search field.
+                let typing = gtk::prelude::GtkWindowExt::focus(&app2.window).map(|w| w.is::<gtk::Text>()).unwrap_or(false);
+                if !typing && !cv2.has_focus() {
+                    cv2.grab_focus();
+                }
                 show_preview(&app2, &ui2, g, f);
             } else if let Some(Row::Header(g, _)) = sel.selected_item().and_then(|o| row_of(&o)) {
                 let k = app2.state.borrow().sel.keeper.get(g).copied();
@@ -531,7 +563,7 @@ fn apply_rules(app: &Rc<App>, ui: &Rc<Ui>, rules: Vec<Rule>) {
         s.sel = auto_select(&r, &rules, s.include_similar);
         s.rules = rules;
     }
-    ui.store.items_changed(0, ui.store.n_items(), ui.store.n_items());
+    ui.refresh_all();
     ui.update_summary(app);
     if let Some((g, f)) = ui.preview.current.get() {
         show_preview(app, ui, g, f);
@@ -589,6 +621,8 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
                     let file = &r.files[f];
                     check.set_visible(true);
                     check.set_active(s.sel.marked[f]);
+                    // Screen readers (and the end-to-end tests) find each checkbox by its file path.
+                    check.update_property(&[gtk::accessible::Property::Label(&format!("Select {}", file.path.display()))]);
                     check.set_sensitive(!file.reference);
                     if file.reference {
                         badge.set_text("PROTECTED");
@@ -611,12 +645,20 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
 }
 
 fn toggle_file(app: &Rc<App>, ui: &Rc<Ui>, c: &gtk::CheckButton, g: usize, f: usize) {
-    let checked = c.is_active();
+    if !set_marked(app, ui, g, f, c.is_active()) {
+        ui.updating.set(true);
+        c.set_active(false);
+        ui.updating.set(false);
+    }
+}
+
+/// Mark or unmark one file, enforcing the group rules. Returns false (and explains) when refused.
+fn set_marked(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize, want: bool) -> bool {
     let mut keeper_changed = false;
     let refuse: Option<&str> = {
         let mut s = app.state.borrow_mut();
-        let Some(r) = s.result.clone() else { return };
-        if checked {
+        let Some(r) = s.result.clone() else { return false };
+        if want {
             let group = &r.groups[g];
             let others_unmarked: Vec<usize> = group.members.iter().copied().filter(|&m| m != f && !s.sel.marked[m]).collect();
             if r.files[f].reference {
@@ -640,18 +682,47 @@ fn toggle_file(app: &Rc<App>, ui: &Rc<Ui>, c: &gtk::CheckButton, g: usize, f: us
         }
     };
     if let Some(msg) = refuse {
-        ui.updating.set(true);
-        c.set_active(false);
-        ui.updating.set(false);
         app.toast(msg);
-        return;
+        return false;
     }
     if keeper_changed {
-        // Defer: rebinding rows while this toggle is still being emitted would re-enter it.
+        // Defer: rebinding rows while a toggle is still being emitted would re-enter it.
         let ui2 = ui.clone();
         glib::idle_add_local_once(move || ui2.refresh_group(g));
     }
     ui.update_summary(app);
+    true
+}
+
+/// Space toggles the highlighted file, so the list works from the keyboard.
+fn install_space_toggle(app: &Rc<App>, ui: &Rc<Ui>) {
+    let key = gtk::EventControllerKey::new();
+    key.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let app2 = app.clone();
+    let ui2 = ui.clone();
+    key.connect_key_pressed(move |_, keyval, _, mods| {
+        if keyval != gtk::gdk::Key::space || !mods.is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        if app2.stack.visible_child_name().as_deref() != Some("results") {
+            return glib::Propagation::Proceed;
+        }
+        // Leave Space alone in text fields and on focused buttons/checkboxes.
+        if let Some(focus) = gtk::prelude::GtkWindowExt::focus(&app2.window) {
+            if focus.is::<gtk::Text>() || focus.is::<gtk::Button>() || focus.is::<gtk::CheckButton>() {
+                return glib::Propagation::Proceed;
+            }
+        }
+        let Some(Row::File(g, f)) = ui2.selection.selected_item().and_then(|o| row_of(&o)) else {
+            return glib::Propagation::Proceed;
+        };
+        let want = !app2.state.borrow().sel.marked[f];
+        set_marked(&app2, &ui2, g, f, want);
+        let ui3 = ui2.clone();
+        glib::idle_add_local_once(move || ui3.refresh_group(g));
+        glib::Propagation::Stop
+    });
+    app.window.add_controller(key);
 }
 
 fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str, expand: bool, which: u8) {
@@ -903,23 +974,34 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
                     clear_media(&p.media, "image-missing-symbolic");
                 }
             }
-            Category::Video | Category::Music => {
-                let v = gtk::Video::for_filename(Some(&file.path));
-                v.set_autoplay(false);
-                v.set_vexpand(true);
-                v.set_size_request(-1, 220);
-                if file.category == Category::Music {
-                    let img = gtk::Image::from_icon_name("audio-x-generic-symbolic");
-                    img.set_pixel_size(72);
-                    img.set_vexpand(true);
-                    img.add_css_class("dim-label");
-                    p.media.append(&img);
-                    let mf = gtk::MediaFile::for_filename(&file.path);
-                    let ctl = gtk::MediaControls::new(Some(&mf));
-                    p.media.append(&ctl);
-                } else {
-                    p.media.append(&v);
-                }
+            Category::Video => {
+                // A still frame from FFmpeg instead of GTK's GStreamer player: GTK aborts the whole
+                // process when GStreamer's playbin plugin is missing, and a still keeps memory low.
+                clear_media(&p.media, "video-x-generic-symbolic");
+                let path = file.path.clone();
+                let dur = file.media.duration_s.unwrap_or(0.0);
+                let media = p.media.clone();
+                let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send_blocking(video_still(&path, dur));
+                });
+                let ui2 = ui.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok(Some(img)) = rx.recv().await {
+                        if ui2.preview.current.get() != Some((g, f)) {
+                            return;
+                        }
+                        let pic = gtk::Picture::for_filename(&img);
+                        pic.set_content_fit(gtk::ContentFit::Contain);
+                        pic.set_vexpand(true);
+                        pic.set_hexpand(true);
+                        pic.set_can_shrink(true);
+                        while let Some(c) = media.first_child() {
+                            media.remove(&c);
+                        }
+                        media.append(&pic);
+                    }
+                });
             }
             c => clear_media(&p.media, category_icon(c)),
         }
@@ -1283,4 +1365,28 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
     let _ = app.hooks.history_refresh.set(Box::new(refresh));
     let clamp = adw::Clamp::builder().maximum_size(860).child(&page).build();
     gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build().upcast()
+}
+
+/// Extract one frame at 10% of the video into the thumbnail cache. None when FFmpeg is missing.
+fn video_still(path: &std::path::Path, duration: f32) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let ffmpeg = deduper_core::similar::tools::ffmpeg()?;
+    let dir = deduper_core::paths::cache_db()?.parent()?.join("thumbs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    std::fs::metadata(path).ok()?.modified().ok()?.hash(&mut h);
+    let out = dir.join(format!("{:016x}.jpg", h.finish()));
+    if out.exists() {
+        return Some(out);
+    }
+    let ok = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{:.2}", duration * 0.1), "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-vf", "scale=480:-2"])
+        .arg(&out)
+        .status()
+        .ok()?
+        .success();
+    ok.then_some(out)
 }

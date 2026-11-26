@@ -64,6 +64,10 @@ impl<'a> Walker<'a> {
             .enumerate()
             .filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p)))
             .collect();
+        // The same folder given twice (e.g. once as normal, once as protected) is scanned once,
+        // and protected wins.
+        roots.sort_by(|a, b| a.1.cmp(&b.1).then(self.opts.roots[b.0].reference.cmp(&self.opts.roots[a.0].reference)));
+        roots.dedup_by(|a, b| a.1 == b.1);
         roots.sort_by_key(|(_, p)| std::cmp::Reverse(p.components().count()));
         let claimed: Vec<PathBuf> = roots.iter().map(|(_, p)| p.clone()).collect();
         roots.par_iter().for_each(|(idx, path)| {

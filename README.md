@@ -62,6 +62,17 @@ make install    # into ~/.local (PREFIX=/usr/local to change)
 deduper-gtk
 ```
 
+## Tests
+
+```sh
+make test   # unit + integration tests of the core (safety invariants)
+make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
+```
+
+- `tests/e2e/cli_e2e.py` (17 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree.
+- `tests/e2e/gui_e2e.py` (30 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, and confirms a permanent delete of similar files is refused. Screenshots of each step land in `$E2E_SHOTS`.
+  Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
+
 ## CLI
 
 ```sh

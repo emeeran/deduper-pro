@@ -14,7 +14,10 @@ install: build
 uninstall:
 	rm -f $(PREFIX)/bin/deduper $(PREFIX)/bin/deduper-gtk $(PREFIX)/share/applications/dev.deduper.Deduper.desktop
 
+e2e:
+	./tests/e2e/run_all.sh
+
 fixtures:
 	./scripts/make-fixtures.sh /tmp/deduper-fixtures
 
-.PHONY: build test install uninstall fixtures
+.PHONY: build test e2e install uninstall fixtures
