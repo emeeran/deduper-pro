@@ -135,7 +135,15 @@ fn similar_groups_cannot_be_permanently_deleted() {
     write(&d.join("b.jpg"), &blob(7, 4_000));
     let mut r = scan(vec![root(d, false)]);
     assert!(r.groups.is_empty());
-    r.groups.push(Group { id: 0, kind: MatchKind::Similar, score: 95, category: Category::Photo, members: vec![0, 1], exact_sets: vec![0, 0], detector: "photo".into() });
+    r.groups.push(Group {
+        id: 0,
+        kind: MatchKind::Similar,
+        score: 95,
+        category: Category::Photo,
+        members: vec![0, 1],
+        exact_sets: vec![0, 0],
+        detector: "photo".into(),
+    });
     let mut sel = Selection::empty(&r);
     sel.keeper[0] = 0;
     sel.marked[1] = true;
@@ -166,7 +174,14 @@ fn trash_and_undo() {
 
 #[test]
 fn copy_markers() {
-    for (name, yes) in [("IMG_1 (1).jpg", true), ("Copy of report.pdf", true), ("report - Copy.docx", true), ("song (live).mp3", false), ("photo.jpg", false), ("notes_copy.txt", true)] {
+    for (name, yes) in [
+        ("IMG_1 (1).jpg", true),
+        ("Copy of report.pdf", true),
+        ("report - Copy.docx", true),
+        ("song (live).mp3", false),
+        ("photo.jpg", false),
+        ("notes_copy.txt", true),
+    ] {
         assert_eq!(has_copy_marker(Path::new(name)), yes, "{}", name);
     }
 }

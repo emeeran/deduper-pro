@@ -1,4 +1,4 @@
-//! Document and ebook similarity: normalized text -> word 5-shingles -> MinHash + LSH,
+//! Document and ebook similarity: normalized text -> word 3-shingles -> MinHash + LSH,
 //! plus ebook metadata (ISBN, title, author).
 use super::tools;
 use crate::model::{Category, MediaInfo, Thresholds};
@@ -8,6 +8,8 @@ use std::process::Command;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 pub const PERMS: usize = 128;
+/// Words per shingle: three tolerates light edits (a changed word touches three shingles).
+const SHINGLE: usize = 3;
 const BANDS: usize = 32;
 const ROWS: usize = PERMS / BANDS;
 pub(crate) const MAX_CHARS: usize = 400_000;
@@ -173,15 +175,12 @@ pub fn extract(path: &Path) -> Result<Extracted, String> {
 }
 
 pub fn normalize_words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .collect()
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect()
 }
 
 pub fn minhash(words: &[String]) -> Vec<u64> {
     let mut mins = vec![u64::MAX; PERMS];
-    if words.len() < 5 {
+    if words.len() < SHINGLE {
         if words.is_empty() {
             return mins;
         }
@@ -192,7 +191,7 @@ pub fn minhash(words: &[String]) -> Vec<u64> {
         return mins;
     }
     let mut buf = String::new();
-    for w in words.windows(5) {
+    for w in words.windows(SHINGLE) {
         buf.clear();
         for (i, s) in w.iter().enumerate() {
             if i > 0 {
@@ -256,7 +255,8 @@ pub fn fingerprint(path: &Path, _cat: Category) -> Result<(DocPrint, MediaInfo),
             return Err("too few pages to compare".into());
         }
         // Comics are matched page by page (see `cluster`); the page hashes ride in the title field.
-        let print = DocPrint { minhash: vec![u64::MAX; PERMS], isbn: String::new(), title: format!("cbz:{}", pages.join(",")), author: String::new(), words: 20 };
+        let print =
+            DocPrint { minhash: vec![u64::MAX; PERMS], isbn: String::new(), title: format!("cbz:{}", pages.join(",")), author: String::new(), words: 20 };
         return Ok((print, MediaInfo::default()));
     }
     let ex = extract(path)?;

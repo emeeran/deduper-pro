@@ -13,3 +13,8 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "abort"
+
+[workspace.lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+field_reassign_with_default = "allow"

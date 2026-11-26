@@ -79,7 +79,8 @@ impl Plan {
 }
 
 /// System locations Deduper refuses to touch unless explicitly allowed.
-pub const PROTECTED: &[&str] = &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
+pub const PROTECTED: &[&str] =
+    &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
 
 pub fn is_protected(p: &Path) -> bool {
     PROTECTED.iter().any(|s| p.starts_with(s))
@@ -140,14 +141,18 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                 continue;
             }
             // Byte-identical checks only make sense for exact content.
-            let identical = exact || (g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] != 0
-                && g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] == g.exact_sets[g.members.iter().position(|&x| x == keeper).unwrap()]);
+            let identical = exact
+                || (g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] != 0
+                    && g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] == g.exact_sets[g.members.iter().position(|&x| x == keeper).unwrap()]);
             match &action {
                 Action::Delete | Action::Hardlink | Action::Symlink | Action::Reflink if !identical => {
                     return Err(format!(
                         "{} only looks similar to its keeper. Similar files can be moved to dupes-found or the Trash, not {}.",
                         f.path.display(),
-                        match action { Action::Delete => "permanently deleted", _ => "replaced by links" }
+                        match action {
+                            Action::Delete => "permanently deleted",
+                            _ => "replaced by links",
+                        }
                     ));
                 }
                 Action::Hardlink if f.dev != kf.dev => {
@@ -212,10 +217,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
     if removes {
         let shared = ops.iter().filter(|o| r.files[o.file].nlink > 1).count();
         if shared > 0 {
-            warnings.push(format!(
-                "{} of these files have other hardlinks outside this scan; removing them frees no space until every link is gone.",
-                shared
-            ));
+            warnings.push(format!("{} of these files have other hardlinks outside this scan; removing them frees no space until every link is gone.", shared));
         }
         let mut snap_fs: Vec<&'static str> = ops.iter().filter_map(|o| crate::paths::snapshot_fs(&o.src)).collect();
         snap_fs.sort();

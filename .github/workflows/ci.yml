@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries and helper tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libsqlite3-dev pkg-config \
+            libchromaprint-tools ffmpeg poppler-utils libheif-examples libheif-plugin-libde265 \
+            imagemagick xvfb at-spi2-core python3-pyatspi xdotool dbus-x11
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --release -- -D warnings
+      - run: cargo test --release -p deduper-core
+      - run: cargo build --release
+      - name: CLI end-to-end
+        run: python3 tests/e2e/cli_e2e.py
+      - name: App end-to-end (Xvfb + AT-SPI)
+        run: ./tests/e2e/run_gui.sh
+
+  deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

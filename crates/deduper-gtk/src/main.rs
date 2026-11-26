@@ -236,7 +236,7 @@ fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a:
 }
 
 fn build_window(app: &adw::Application) -> Rc<App> {
-    let first_run = state::settings_path().map_or(false, |p| !p.exists());
+    let first_run = state::settings_path().is_some_and(|p| !p.exists());
     let (w, h) = state::load_settings().map(|s| (s.width, s.height)).filter(|(w, h)| *w >= 600 && *h >= 400).unwrap_or((1280, 800));
     let window = adw::ApplicationWindow::builder().application(app).title("Deduper").icon_name(APP_ID).default_width(w).default_height(h).build();
     window.set_size_request(360, 400);

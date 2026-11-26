@@ -22,7 +22,7 @@ impl VideoPrint {
         v
     }
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
-        if b.len() < 4 || (b.len() - 4) % 8 != 0 {
+        if b.len() < 4 || !(b.len() - 4).is_multiple_of(8) {
             return None;
         }
         Some(VideoPrint {

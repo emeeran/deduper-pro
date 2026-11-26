@@ -173,8 +173,14 @@ pub fn find_exact(
                 r
             };
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if d % 256 == 0 {
-                progress(Progress { stage: Stage::PartialHash, done: d, total: flat.len() as u64, bytes: bytes.load(Ordering::Relaxed), files_seen: files.len() as u64 });
+            if d.is_multiple_of(256) {
+                progress(Progress {
+                    stage: Stage::PartialHash,
+                    done: d,
+                    total: flat.len() as u64,
+                    bytes: bytes.load(Ordering::Relaxed),
+                    files_seen: files.len() as u64,
+                });
             }
             (i, r)
         })
@@ -190,11 +196,7 @@ pub fn find_exact(
     }
 
     // 4. Full hash for partial collisions. Small files whose partial hash covered the whole file skip this.
-    let mut need_full: Vec<usize> = by_partial
-        .values()
-        .filter(|v| v.len() > 1)
-        .flat_map(|v| v.iter().copied())
-        .collect();
+    let mut need_full: Vec<usize> = by_partial.values().filter(|v| v.len() > 1).flat_map(|v| v.iter().copied()).collect();
     if disk_order {
         let pos: HashMap<usize, usize> = flat.iter().enumerate().map(|(p, &i)| (i, p)).collect();
         need_full.sort_by_key(|i| pos.get(i).copied().unwrap_or(usize::MAX));

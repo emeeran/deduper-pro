@@ -3,6 +3,7 @@ name = "deduper-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [[bin]]
 name = "deduper"
@@ -15,3 +16,6 @@ anyhow = "1"
 serde_json = "1"
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

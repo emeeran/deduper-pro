@@ -1,0 +1,108 @@
+.TH DEDUPER 1 "November 2026" "deduper 0.2.1" "User Commands"
+.SH NAME
+deduper \- find and safely remove duplicate files
+.SH SYNOPSIS
+.B deduper scan
+.I PATH...
+.RI [ options ]
+.br
+.B deduper scan
+.I PATH...
+.B \-\-action
+.I ACTION
+.RB [ \-\-execute ]
+.br
+.B deduper
+.RB { apply | undo | history | empty\-old | tidy | restore | cache | scheduled\-check | completions }
+.SH DESCRIPTION
+.B deduper
+finds byte\-identical copies of any file, plus look\-alike photos, songs, videos,
+documents and ebooks. Scanning only reads files. Actions are dry runs unless
+.B \-\-execute
+is given; every group keeps at least one copy, protected folders
+.RB ( \-\-ref )
+are never changed, and moves, Trash, link and clone replacements can be undone.
+.SH COMMANDS
+.TP
+.BI "scan " PATH...
+Find duplicates. With
+.BI \-\-action " A"
+also auto\-select and act (dry run unless \-\-execute).
+.TP
+.BI "apply " REPORT.json
+Act on a report saved with \-\-json.
+.TP
+.BR "undo " [ \-\-last | \fIBATCH\fR]
+Undo an action batch, including one interrupted by a crash.
+.TP
+.B history
+List past batches.
+.TP
+.BR "empty\-old " [ \-\-days " N] [" \-\-execute ]
+Permanently delete moved duplicates older than N days (default 30).
+.TP
+.BI "tidy " PATH...
+Find empty folders, empty files and broken links; with \-\-execute move them to the Trash.
+.TP
+.BI "restore " BATCH_FOLDER
+Put files back from a batch's MANIFEST.jsonl, even without the journal.
+.TP
+.BR "cache " [ stats | clear ]
+Show or empty the fingerprint cache.
+.TP
+.B scheduled\-check
+Scan the app's saved folders and notify when duplicates grow by more than 50 MB (used by
+.BR deduper\-check.timer ).
+.TP
+.BR "completions " { bash | zsh | fish }
+Print a shell completion script.
+.SH OPTIONS
+.TP
+.BI \-\-ref " PATH"
+Protected folder: compared against, never changed.
+.TP
+.BI \-\-mode " LIST"
+exact, photos, music, videos, docs, names or all (default exact).
+.TP
+.BI \-\-min\-size " BYTES"
+Ignore smaller files (default 1024).
+.TP
+.BI \-\-exclude " GLOB"
+Skip matching paths (repeatable).
+.TP
+.B \-\-hidden
+Include hidden files.
+.TP
+.BI \-\-format " F"
+text, csv or json output.
+.TP
+.BI \-\-action " A"
+move, trash, delete, hardlink, symlink or reflink.
+.TP
+.BI \-\-to " DIR"
+Destination for move (default ~/dupes\-found; other drives use their own dupes\-found).
+.TP
+.B \-\-similar
+Also act on similar (not identical) groups. Never allowed with delete, hardlink, symlink or reflink.
+.TP
+.BR \-\-keep " oldest|newest|shortest|largest|quality"
+Keeper rule to try first.
+.TP
+.B \-\-execute
+Really do it.
+.SH FILES
+.TP
+.I ~/.config/deduper/config.toml
+Defaults for any option (mode, min_size, exclude, ref, hidden, threads, action, to, keep, similar).
+.TP
+.I ~/.local/share/deduper/journal.db
+Journal of every action, used by undo.
+.TP
+.I ~/.cache/deduper/cache.db
+Fingerprint cache.
+.SH EXIT STATUS
+0 no duplicates, 1 duplicates found, 2 error.
+.SH PRIVACY
+Deduper works offline. It never sends files or anything about them anywhere.
+.SH SEE ALSO
+.BR deduper\-gtk (1)

@@ -14,14 +14,7 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 6] = [
-        Category::Document,
-        Category::Ebook,
-        Category::Photo,
-        Category::Video,
-        Category::Music,
-        Category::Other,
-    ];
+    pub const ALL: [Category; 6] = [Category::Document, Category::Ebook, Category::Photo, Category::Video, Category::Music, Category::Other];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -92,7 +85,7 @@ impl Default for Thresholds {
             video_duration_ratio: 0.02,
             video_frames: 8,
             video_frame_distance: 8,
-            doc_jaccard: 0.90,
+            doc_jaccard: 0.80,
         }
     }
 }

@@ -34,7 +34,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
     let mut opts_local = opts.clone();
     let opts = if slow && opts.threads.is_none() {
         opts_local.threads = Some(2);
-        opts_local.disk_order = kinds.iter().any(|k| *k == crate::paths::DriveKind::Hdd);
+        opts_local.disk_order = kinds.contains(&crate::paths::DriveKind::Hdd);
         &opts_local
     } else {
         opts
@@ -170,8 +170,19 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
 
     if opts.modes.photos && !cancel.load(Ordering::Relaxed) {
         let idxs = reps_of(&[Category::Photo], &files);
-        let items = analyze(&mut files, &idxs, &cache, Kind::Photo, Stage::Photos, cancel, progress, &mut errs,
-            photo::PhotoPrint::from_bytes, |p| p.to_bytes(), |f| photo::fingerprint(&f.path));
+        let items = analyze(
+            &mut files,
+            &idxs,
+            &cache,
+            Kind::Photo,
+            Stage::Photos,
+            cancel,
+            progress,
+            &mut errs,
+            photo::PhotoPrint::from_bytes,
+            |p| p.to_bytes(),
+            |f| photo::fingerprint(&f.path),
+        );
         result.stats.analyzed_media += items.len() as u64;
         // A RAW file and the JPEG the camera saved next to it are one shot, not duplicates.
         let mut stems: HashMap<(std::path::PathBuf, String), Vec<usize>> = HashMap::new();
@@ -206,8 +217,19 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             add_notes("Chromaprint (fpcalc) not found: music is matched by tags and duration only.", &mut result.notes);
         }
         let idxs = reps_of(&[Category::Music], &files);
-        let items = analyze(&mut files, &idxs, &cache, Kind::Audio, Stage::Music, cancel, progress, &mut errs,
-            audio::AudioPrint::from_bytes, |p| p.to_bytes(), |f| audio::fingerprint(&f.path));
+        let items = analyze(
+            &mut files,
+            &idxs,
+            &cache,
+            Kind::Audio,
+            Stage::Music,
+            cancel,
+            progress,
+            &mut errs,
+            audio::AudioPrint::from_bytes,
+            |p| p.to_bytes(),
+            |f| audio::fingerprint(&f.path),
+        );
         result.stats.analyzed_media += items.len() as u64;
         for (c, s) in audio::cluster(&items, th) {
             similar.push((c, s, Category::Music, "audio"));
@@ -219,8 +241,19 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             add_notes("FFmpeg not found: similar-video detection was skipped.", &mut result.notes);
         } else {
             let idxs = reps_of(&[Category::Video], &files);
-            let items = analyze(&mut files, &idxs, &cache, Kind::Video, Stage::Videos, cancel, progress, &mut errs,
-                video::VideoPrint::from_bytes, |p| p.to_bytes(), |f| video::fingerprint(&f.path));
+            let items = analyze(
+                &mut files,
+                &idxs,
+                &cache,
+                Kind::Video,
+                Stage::Videos,
+                cancel,
+                progress,
+                &mut errs,
+                video::VideoPrint::from_bytes,
+                |p| p.to_bytes(),
+                |f| video::fingerprint(&f.path),
+            );
             result.stats.analyzed_media += items.len() as u64;
             for (c, s) in video::cluster(&items, th) {
                 similar.push((c, s, Category::Video, "video"));
@@ -233,11 +266,44 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             .into_iter()
             .filter(|&i| {
                 let e = crate::category::ext_lower(&files[i].path);
-                matches!(e.as_str(), "txt" | "md" | "markdown" | "csv" | "tex" | "rtf" | "html" | "htm" | "docx" | "pptx" | "odt" | "odp" | "ods" | "epub" | "pdf" | "mobi" | "azw" | "azw3" | "prc" | "cbz")
+                matches!(
+                    e.as_str(),
+                    "txt"
+                        | "md"
+                        | "markdown"
+                        | "csv"
+                        | "tex"
+                        | "rtf"
+                        | "html"
+                        | "htm"
+                        | "docx"
+                        | "pptx"
+                        | "odt"
+                        | "odp"
+                        | "ods"
+                        | "epub"
+                        | "pdf"
+                        | "mobi"
+                        | "azw"
+                        | "azw3"
+                        | "prc"
+                        | "cbz"
+                )
             })
             .collect();
-        let items = analyze(&mut files, &idxs, &cache, Kind::Doc, Stage::Documents, cancel, progress, &mut errs,
-            docs::DocPrint::from_bytes, |p| p.to_bytes(), |f| docs::fingerprint(&f.path, f.category));
+        let items = analyze(
+            &mut files,
+            &idxs,
+            &cache,
+            Kind::Doc,
+            Stage::Documents,
+            cancel,
+            progress,
+            &mut errs,
+            docs::DocPrint::from_bytes,
+            |p| p.to_bytes(),
+            |f| docs::fingerprint(&f.path, f.category),
+        );
         result.stats.analyzed_media += items.len() as u64;
         for (c, s) in docs::cluster(&items, th) {
             let cat = files[c[0]].category;
@@ -269,7 +335,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         let covered = |v: &[usize]| {
             let mut it = v.iter().map(|m| owners.get(m).cloned().unwrap_or_default());
             let first = it.next().unwrap_or_default();
-            it.fold(first, |acc, s| acc.intersection(&s).copied().collect()).len() > 0
+            !it.fold(first, |acc, s| acc.intersection(&s).copied().collect()).is_empty()
         };
         for v in by_name.into_values() {
             // Very common names ("image", "document") carry no signal.
@@ -396,7 +462,7 @@ pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: 
             }
             a.n += 1;
             a.bytes += f.size;
-            if root_paths.iter().any(|r| *r == dir) {
+            if root_paths.contains(&dir) {
                 break;
             }
             d = dir.parent();
@@ -427,12 +493,8 @@ pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: 
         keep.push(!(parents.len() == 1 && parents.iter().next().unwrap().is_some()));
         groups.push((v, n, b));
     }
-    let mut out: Vec<FolderGroup> = groups
-        .drain(..)
-        .zip(keep)
-        .filter(|(_, k)| *k)
-        .map(|((dirs, files, bytes), _)| FolderGroup { dirs, files, bytes })
-        .collect();
+    let mut out: Vec<FolderGroup> =
+        groups.drain(..).zip(keep).filter(|(_, k)| *k).map(|((dirs, files, bytes), _)| FolderGroup { dirs, files, bytes }).collect();
     out.sort_by_key(|g| std::cmp::Reverse(g.bytes * (g.dirs.len() as u64 - 1)));
     out
 }

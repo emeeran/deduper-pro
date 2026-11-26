@@ -118,7 +118,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             list.set_visible(!its.is_empty());
             bar.set_visible(!its.is_empty());
             for (idx, (it, on)) in its.iter().enumerate().take(MAX_ROWS) {
-                let mut subtitle = format!("{}", it.kind.label());
+                let mut subtitle = it.kind.label().to_string();
                 if let Some(t) = &it.target {
                     subtitle.push_str(&format!(" → {} (missing)", t.display()));
                 }

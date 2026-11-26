@@ -1,0 +1,30 @@
+# Binary RPM from a release build staged by scripts/stage.sh (see scripts/build-rpm.sh).
+Name:           deduper
+Version:        %{deduper_version}
+Release:        1%{?dist}
+Summary:        Careful duplicate file finder for documents, photos, music and video
+License:        MIT OR Apache-2.0
+URL:            https://deduper.invalid
+BuildArch:      x86_64
+AutoReqProv:    yes
+Requires:       gtk4 >= 4.14, libadwaita >= 1.5
+Requires:       chromaprint-tools, poppler-utils, libnotify
+Recommends:     ffmpeg-free, libheif-tools
+Suggests:       nautilus-python
+
+%description
+Deduper finds exact copies of any file plus look-alike photos, songs, videos,
+documents and ebooks, then moves the extras to a dupes-found folder, the Trash,
+or deletes them. Protected folders are never changed, every group keeps at least
+one copy, and every move can be undone. Includes the desktop app (deduper-gtk)
+and the command line tool (deduper). Works offline.
+
+%install
+cp -a %{stage}/. %{buildroot}/
+
+%files -f %{filelist}
+%license /usr/share/doc/deduper/copyright
+
+%changelog
+* Thu Nov 26 2026 Deduper contributors - 0.2.1-1
+- See README for the 0.2.1 changes.

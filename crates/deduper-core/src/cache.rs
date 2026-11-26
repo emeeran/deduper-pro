@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 /// Bump when any fingerprint algorithm changes; old rows are then ignored.
-pub const ALGO_VERSION: i64 = 2;
+pub const ALGO_VERSION: i64 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -102,12 +102,11 @@ impl Cache {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         if let Ok(tx) = conn.transaction() {
             {
-                let mut st = match tx.prepare(
-                    "INSERT OR REPLACE INTO fp(dev, ino, size, mtime, ctime, kind, ver, value, seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                ) {
-                    Ok(s) => s,
-                    Err(_) => return,
-                };
+                let mut st =
+                    match tx.prepare("INSERT OR REPLACE INTO fp(dev, ino, size, mtime, ctime, kind, ver, value, seen) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)") {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
                 for ((d, i, s, m, c), kind, v) in pending.drain(..) {
                     let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, ALGO_VERSION, v, now]);
                 }
@@ -130,8 +129,7 @@ pub const MAX_ROWS: i64 = 3_000_000;
 
 /// (rows, bytes on disk) of the fingerprint cache.
 pub fn stats(path: &Path) -> (i64, u64) {
-    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-        + std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) + std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
     let rows = rusqlite::Connection::open(path).and_then(|c| c.query_row("SELECT COUNT(*) FROM fp", [], |r| r.get(0))).unwrap_or(0);
     (rows, bytes)
 }

@@ -1,14 +1,22 @@
 //! First-run tour: four short pages, shown once when there are no saved settings yet.
-use crate::i18n::tr;
+use crate::i18n::{n_, tr};
 use crate::state::App;
 use adw::prelude::*;
 use std::rc::Rc;
 
 const PAGES: [(&str, &str, &str); 4] = [
-    ("dev.deduper.Deduper", "Welcome to Deduper", "Find copies of your documents, ebooks, photos, videos and music, and keep exactly one of each."),
-    ("folder-symbolic", "Choose folders", "Add the folders to look in. Mark your main library as Protected: it is compared against but never changed."),
-    ("system-search-symbolic", "Scan and review", "Scanning only reads. Identical copies are selected for you; similar photos, songs and documents wait for your review."),
-    ("edit-undo-symbolic", "Nothing is lost", "Duplicates are moved to a dupes-found folder on the same drive or to the Trash. Every clean-up can be undone from History."),
+    ("dev.deduper.Deduper", n_("Welcome to Deduper"), n_("Find copies of your documents, ebooks, photos, videos and music, and keep exactly one of each.")),
+    ("folder-symbolic", n_("Choose folders"), n_("Add the folders to look in. Mark your main library as Protected: it is compared against but never changed.")),
+    (
+        "system-search-symbolic",
+        n_("Scan and review"),
+        n_("Scanning only reads. Identical copies are selected for you; similar photos, songs and documents wait for your review."),
+    ),
+    (
+        "edit-undo-symbolic",
+        n_("Nothing is lost"),
+        n_("Duplicates are moved to a dupes-found folder on the same drive or to the Trash. Every clean-up can be undone from History."),
+    ),
 ];
 
 pub fn open(app: &Rc<App>) {

@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libsqlite3-dev pkg-config dpkg-dev rpm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - run: ./scripts/build-deb.sh
+        env:
+          DEB_MAINTAINER: ${{ vars.DEB_MAINTAINER }}
+      - run: ./scripts/build-rpm.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/deb/*.deb
+            target/rpm/*.rpm

@@ -1,0 +1,158 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the deduper package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: deduper 0.2.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-26 16:22+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: crates/deduper-gtk/src/main.rs:256
+msgid "Tidy up"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:256
+msgid "Empty folders, empty files, broken links"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:257
+msgid "History"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:257
+msgid "Undo past clean-ups"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:261
+msgid "SCAN TYPE"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:336
+msgid "Preferences"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:337
+msgid "Welcome Tour"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:338
+msgid "Keyboard Shortcuts"
+msgstr ""
+
+#: crates/deduper-gtk/src/main.rs:339
+msgid "About Deduper"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:38
+msgid "Identical files"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:39
+msgid "Photos"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:40
+msgid "Music"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:41
+msgid "Videos"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:42
+msgid "Documents & ebooks"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:43
+msgid "Deep scan"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:48
+msgid "Byte-for-byte copies of any file"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:49
+msgid "Copies, resized and re-saved photos"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:50
+msgid "Same song in any format or bitrate"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:51
+msgid "Copies and re-encoded videos"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:52
+msgid "Same text as PDF, EPUB, DOCX…"
+msgstr ""
+
+#: crates/deduper-gtk/src/state.rs:53
+msgid "Everything above in one pass"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:8
+msgid "Welcome to Deduper"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:8
+msgid ""
+"Find copies of your documents, ebooks, photos, videos and music, and keep "
+"exactly one of each."
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:9
+msgid "Choose folders"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:9
+msgid ""
+"Add the folders to look in. Mark your main library as Protected: it is "
+"compared against but never changed."
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:10
+msgid "Scan and review"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:10
+msgid ""
+"Scanning only reads. Identical copies are selected for you; similar photos, "
+"songs and documents wait for your review."
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:11
+msgid "Nothing is lost"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:11
+msgid ""
+"Duplicates are moved to a dupes-found folder on the same drive or to the "
+"Trash. Every clean-up can be undone from History."
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:16
+msgid "Welcome"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:28
+msgid "Skip"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:30
+msgid "Next"
+msgstr ""
+
+#: crates/deduper-gtk/src/tour.rs:50
+msgid "Get Started"
+msgstr ""

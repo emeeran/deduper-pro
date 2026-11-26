@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=findDuplicates;
+X-KDE-Priority=TopLevel
+
+[Desktop Action findDuplicates]
+Name=Find Duplicates
+Icon=dev.deduper.Deduper
+Exec=deduper-gtk %F

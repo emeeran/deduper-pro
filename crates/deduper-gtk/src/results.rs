@@ -268,7 +268,13 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
 
     // Bottom action bar.
     let action_bar = gtk::ActionBar::new();
-    let action_dd = gtk::DropDown::from_strings(&["Move to dupes-found folder", "Move to Trash", "Delete permanently", "Replace with hardlinks", "Replace with copy-on-write clones"]);
+    let action_dd = gtk::DropDown::from_strings(&[
+        "Move to dupes-found folder",
+        "Move to Trash",
+        "Delete permanently",
+        "Replace with hardlinks",
+        "Replace with copy-on-write clones",
+    ]);
     action_dd.set_tooltip_text(Some("What to do with the selected files"));
     let dest_btn = gtk::Button::new();
     dest_btn.add_css_class("flat");
@@ -451,7 +457,8 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     tools.append(&views);
     tools.append(&export_button(app));
     // On a narrow window the toolbar scrolls sideways instead of forcing the window wider.
-    let tools_scroll = gtk::ScrolledWindow::builder().child(&tools).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).build();
+    let tools_scroll =
+        gtk::ScrolledWindow::builder().child(&tools).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).build();
     tools_scroll.set_propagate_natural_width(false);
     tools_scroll.set_min_content_width(0);
     outer.append(&tools_scroll);
@@ -717,8 +724,14 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             clear_preview(&ui2);
             {
                 let s = app2.state.borrow();
-                let fg = s.result.as_ref().map(|r| (r.folders.len(), r.folders.iter().map(|g| g.bytes * (g.dirs.len() as u64 - 1)).sum::<u64>())).unwrap_or((0, 0));
-                ui2.folder_banner.set_title(&format!("{} duplicate folder{} found: {} in whole copies of folders", fg.0, if fg.0 == 1 { "" } else { "s" }, fmt_size(fg.1)));
+                let fg =
+                    s.result.as_ref().map(|r| (r.folders.len(), r.folders.iter().map(|g| g.bytes * (g.dirs.len() as u64 - 1)).sum::<u64>())).unwrap_or((0, 0));
+                ui2.folder_banner.set_title(&format!(
+                    "{} duplicate folder{} found: {} in whole copies of folders",
+                    fg.0,
+                    if fg.0 == 1 { "" } else { "s" },
+                    fmt_size(fg.1)
+                ));
                 ui2.folder_banner.set_revealed(fg.0 > 0);
             }
             // Notes (missing optional tools, cancelled scan) are shown once.
@@ -1236,7 +1249,13 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
     p.compare_btn.set_sensitive(true);
     let is_keeper = s.sel.keeper.get(g) == Some(&f);
     p.keep_btn.set_sensitive(!is_keeper && !file.reference);
-    p.keep_btn.set_label(if file.reference { "Protected: always kept" } else if is_keeper { "This copy is kept" } else { "Keep This One" });
+    p.keep_btn.set_label(if file.reference {
+        "Protected: always kept"
+    } else if is_keeper {
+        "This copy is kept"
+    } else {
+        "Keep This One"
+    });
 
     if !same {
         while let Some(c) = p.media.first_child() {
@@ -1296,8 +1315,25 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
     }
     let grp = &r.groups[g];
     let mut facts: Vec<(&str, String)> = vec![
-        ("Status", if file.reference { "Protected (never changed)".into() } else if is_keeper { "Kept".into() } else if s.sel.marked[f] { "Selected for removal".into() } else { "Not selected".into() }),
-        ("Match", match grp.kind { MatchKind::Exact => "Identical content (BLAKE3 verified)".into(), MatchKind::Similar => format!("Similar · {}% ({})", grp.score, grp.detector) }),
+        (
+            "Status",
+            if file.reference {
+                "Protected (never changed)".into()
+            } else if is_keeper {
+                "Kept".into()
+            } else if s.sel.marked[f] {
+                "Selected for removal".into()
+            } else {
+                "Not selected".into()
+            },
+        ),
+        (
+            "Match",
+            match grp.kind {
+                MatchKind::Exact => "Identical content (BLAKE3 verified)".into(),
+                MatchKind::Similar => format!("Similar · {}% ({})", grp.score, grp.detector),
+            },
+        ),
         ("Folder", file.path.parent().map(|p| p.display().to_string()).unwrap_or_default()),
         ("Size", format!("{} ({} bytes)", fmt_size(file.size), file.size)),
         ("Modified", fmt_time_ns(file.mtime_ns)),
@@ -1377,7 +1413,10 @@ fn open_folders(app: &Rc<App>, ui: &Rc<Ui>) {
         let mut first: Option<gtk::CheckButton> = None;
         let choice: Rc<Cell<usize>> = Rc::new(Cell::new(0));
         for (di, d) in fg.dirs.iter().enumerate() {
-            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&home_relative(d)).as_str()).subtitle(glib::markup_escape_text(&d.display().to_string()).as_str()).build();
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&home_relative(d)).as_str())
+                .subtitle(glib::markup_escape_text(&d.display().to_string()).as_str())
+                .build();
             let radio = gtk::CheckButton::new();
             radio.update_property(&[gtk::accessible::Property::Label(&format!("Keep {}", d.display()))]);
             if let Some(f) = &first {
@@ -1419,7 +1458,12 @@ fn open_folders(app: &Rc<App>, ui: &Rc<Ui>) {
                 let n = select_folder_copies(&app, &keep, &others);
                 ui.refresh_all();
                 ui.update_summary(&app);
-                app.toast(&format!("Selected {} files in {} folder{}. Review them, then press Fix Duplicates.", n, others.len(), if others.len() == 1 { "" } else { "s" }));
+                app.toast(&format!(
+                    "Selected {} files in {} folder{}. Review them, then press Fix Duplicates.",
+                    n,
+                    others.len(),
+                    if others.len() == 1 { "" } else { "s" }
+                ));
                 b.set_label("Selected");
                 b.set_sensitive(false);
             });
@@ -1443,7 +1487,12 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
     body.set_margin_bottom(18);
     body.set_margin_start(18);
     body.set_margin_end(18);
-    let scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Automatic).hscrollbar_policy(gtk::PolicyType::Automatic).child(&body).vexpand(true).build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .child(&body)
+        .vexpand(true)
+        .build();
     tv.set_content(Some(&scroll));
     dialog.set_child(Some(&tv));
     let render: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
@@ -1539,7 +1588,11 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 ];
                 if let (Some(w), Some(h)) = (file.media.width, file.media.height) {
                     if w > 0 {
-                        let top = dims.len() > 1 && grp.members.iter().all(|&o| (r.files[o].media.width.unwrap_or(0) as u64 * r.files[o].media.height.unwrap_or(0) as u64) <= w as u64 * h as u64);
+                        let top = dims.len() > 1
+                            && grp
+                                .members
+                                .iter()
+                                .all(|&o| (r.files[o].media.width.unwrap_or(0) as u64 * r.files[o].media.height.unwrap_or(0) as u64) <= w as u64 * h as u64);
                         facts.push(("Dimensions", format!("{} × {}", w, h), top));
                     }
                 }
@@ -1586,7 +1639,13 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                     let p = file.path.clone();
                     open_b.connect_clicked(move |_| open(&p));
                 }
-                let keep_b = gtk::Button::with_label(if file.reference { "Protected" } else if is_keeper { "Kept" } else { "Keep This One" });
+                let keep_b = gtk::Button::with_label(if file.reference {
+                    "Protected"
+                } else if is_keeper {
+                    "Kept"
+                } else {
+                    "Keep This One"
+                });
                 keep_b.set_sensitive(!is_keeper && !file.reference);
                 if !is_keeper && !file.reference {
                     keep_b.add_css_class("suggested-action");
@@ -1819,7 +1878,8 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                         *ui.snapshot.borrow_mut() = Some((rep.batch_id, r.clone(), s.sel.clone()));
                         let mut nr = (*r).clone();
                         for g in nr.groups.iter_mut() {
-                            let keep: Vec<(usize, u32)> = g.members.iter().zip(g.exact_sets.iter()).filter(|(m, _)| !done_files.contains(m)).map(|(m, e)| (*m, *e)).collect();
+                            let keep: Vec<(usize, u32)> =
+                                g.members.iter().zip(g.exact_sets.iter()).filter(|(m, _)| !done_files.contains(m)).map(|(m, e)| (*m, *e)).collect();
                             g.members = keep.iter().map(|x| x.0).collect();
                             g.exact_sets = keep.iter().map(|x| x.1).collect();
                         }
@@ -1883,7 +1943,8 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                 }
                 app.toasts.add_toast(toast);
                 if !rep.skipped.is_empty() || !rep.failed.is_empty() {
-                    let mut lines: Vec<String> = rep.skipped.iter().chain(rep.failed.iter()).take(12).map(|(p, why)| format!("• {}: {}", home_relative(p), why)).collect();
+                    let mut lines: Vec<String> =
+                        rep.skipped.iter().chain(rep.failed.iter()).take(12).map(|(p, why)| format!("• {}: {}", home_relative(p), why)).collect();
                     let extra = rep.skipped.len() + rep.failed.len();
                     if extra > 12 {
                         lines.push(format!("…and {} more", extra - 12));
@@ -1907,7 +1968,11 @@ pub fn finish_staged(app: &Rc<App>, batch: i64) {
     let app = app.clone();
     glib::spawn_future_local(async move {
         match rx.recv().await {
-            Ok(Ok((_, _, kept))) if !kept.is_empty() => app.toast(&format!("{} files were not deleted because the kept copy changed; they are in {}.", kept.len(), home_relative(&deduper_core::paths::staging_dir()))),
+            Ok(Ok((_, _, kept))) if !kept.is_empty() => app.toast(&format!(
+                "{} files were not deleted because the kept copy changed; they are in {}.",
+                kept.len(),
+                home_relative(&deduper_core::paths::staging_dir())
+            )),
             Ok(Err(e)) => app.toast(&format!("Could not finish the delete: {}", e)),
             _ => {}
         }
@@ -1950,7 +2015,10 @@ fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
                     app.toast(&format!("Restored {} files", rep.restored));
                 } else {
                     let lines: Vec<String> = rep.skipped.iter().take(12).map(|(p, w)| format!("• {}: {}", home_relative(p), w)).collect();
-                    let d = adw::AlertDialog::new(Some(&format!("Restored {} files; {} could not be restored", rep.restored, rep.skipped.len())), Some(&lines.join("\n")));
+                    let d = adw::AlertDialog::new(
+                        Some(&format!("Restored {} files; {} could not be restored", rep.restored, rep.skipped.len())),
+                        Some(&lines.join("\n")),
+                    );
                     d.add_response("ok", "OK");
                     d.present(Some(&app.window));
                 }
@@ -2029,7 +2097,9 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                     open_b.connect_clicked(move |_| open(std::path::Path::new(&d)));
                     row.add_suffix(&open_b);
                 }
-                let undoable = b.action != "delete" && matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone" | "partially emptied") && b.ops_done > 0;
+                let undoable = b.action != "delete"
+                    && matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone" | "partially emptied")
+                    && b.ops_done > 0;
                 if undoable {
                     let u = gtk::Button::with_label("Undo");
                     u.set_valign(gtk::Align::Center);
@@ -2046,8 +2116,14 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                         glib::spawn_future_local(async move {
                             if let Ok(res) = rx.recv().await {
                                 match res {
-                                    Ok(rep) if rep.skipped.is_empty() => app3.toast(&format!("Restored {} files. Scan again to see them in results.", rep.restored)),
-                                    Ok(rep) => app3.toast(&format!("Restored {}; {} could not be restored (a file is already at the original path, or it was removed).", rep.restored, rep.skipped.len())),
+                                    Ok(rep) if rep.skipped.is_empty() => {
+                                        app3.toast(&format!("Restored {} files. Scan again to see them in results.", rep.restored))
+                                    }
+                                    Ok(rep) => app3.toast(&format!(
+                                        "Restored {}; {} could not be restored (a file is already at the original path, or it was removed).",
+                                        rep.restored,
+                                        rep.skipped.len()
+                                    )),
                                     Err(e) => app3.toast(&format!("Undo failed: {}", e)),
                                 }
                                 if let Some(f) = app3.hooks.history_refresh.get() {

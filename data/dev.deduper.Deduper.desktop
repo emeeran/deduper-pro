@@ -2,7 +2,8 @@
 Name=Deduper
 GenericName=Duplicate File Finder
 Comment=Find and safely remove duplicate documents, ebooks, photos, videos and music
-Exec=deduper-gtk
+Exec=deduper-gtk %F
+MimeType=inode/directory;
 Icon=dev.deduper.Deduper
 Terminal=false
 Type=Application
@@ -10,3 +11,8 @@ Categories=Utility;FileTools;GTK;
 Keywords=duplicate;dupe;clean;space;photos;music;
 StartupNotify=true
 StartupWMClass=dev.deduper.Deduper
+Actions=new-scan;
+
+[Desktop Action new-scan]
+Name=New Scan
+Exec=deduper-gtk

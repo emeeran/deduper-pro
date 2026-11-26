@@ -19,10 +19,25 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 | Photos | EXIF-rotated, downscaled 64-bit pHash + dHash, BK-tree search, aspect-ratio guard |
 | Music | Chromaprint fingerprints (via `fpcalc`) with offset search; tag + duration fallback |
 | Videos | Duration within 2% and 8 of 10 frame pHashes matching (frames decoded by FFmpeg at 32×32) |
-| Documents & ebooks | Normalized text → word 5-shingles → MinHash + LSH; EPUB ISBN/title/author |
+| Documents & ebooks | Normalized text → word 3-shingles → MinHash + LSH; EPUB ISBN/title/author |
 | Deep scan | All of the above |
 
 Exact copies inside a similar group are labelled "identical copy".
+
+## New in 0.2.1
+
+- **More formats**: HEIC/HEIF/AVIF photos (via libheif), camera RAW files (embedded preview; a RAW and the JPEG saved beside it count as one shot and are never split by auto select), MOBI/AZW3 ebooks matched against EPUB/PDF, CBZ comics compared page by page, songs with the same MusicBrainz recording id, and a **similar names** detector ("Report (1).pdf", "report_final.pdf") shown for review only.
+- **Duplicate folders**: whole folders that are copies of each other are listed in a banner, with a dialog to keep one folder and select the copies in the others.
+- **Tidy up**: empty folders, empty files and broken links, moved to the Trash as one undoable batch (sidebar page, or `deduper tidy`).
+- **Thumbnail view** of the results (any photo format, a frame for videos), **J/K** to jump between groups, and **Export** to CSV, an HTML report or JSON.
+- **Keeper rules editor** in Preferences (order rules, prefer or avoid folders), **saved profiles** of folders and options, a **welcome tour**, and a layout that works in narrow windows.
+- **Pause / Resume** a scan. Spinning disks and network shares are read with two readers in on-disk order; online-only cloud files (Nextcloud, iCloud and similar placeholders) are skipped, never downloaded.
+- **Copy-on-write clones** (btrfs, XFS, bcachefs) as a new action: the space is shared but each file stays independent. Undoable.
+- **Permanent delete gets a 15-second Undo**: files are staged first and deleted when the toast closes; deletes left staged by a closed app finish on the next start.
+- Before you confirm: free space on each affected drive, and warnings when files have other hardlinks or sit on a snapshotting file system (btrfs, ZFS).
+- **Weekly check** (Preferences): a systemd user timer scans your saved folders read-only and notifies you when new duplicates exceed 50 MB.
+- **File manager integration**: "Find Duplicates" on folders in Files (with `python3-nautilus`), Dolphin and Nemo, and `deduper-gtk FOLDER…` opens with those folders.
+- CLI: `tidy`, `restore BATCH_FOLDER` (works from the MANIFEST even without the journal), `cache stats|clear`, `--format csv|json`, `~/.config/deduper/config.toml` defaults, shell completions, a man page and `--version`.
 
 ## New in 0.2
 
@@ -43,6 +58,9 @@ These rules are enforced in the core library, not just the UI, and covered by `c
 - Symlinks are never followed. Hardlinks to the same data are reported, not "deduplicated".
 - Similar (not byte-identical) files can only be moved or trashed, never permanently deleted or replaced by links.
 - Permanent delete and link replacement byte-verify against the keeper first. Deleting over 100 files or 10 GB needs you to type DELETE.
+- Copy-on-write clones byte-verify like links, keep the original's permissions and date, and are refused across drives.
+- A crash or power cut mid-batch is recoverable: `deduper undo <batch>` also puts back files whose move finished but was not yet journalled. A test kills the process mid-batch to check this.
+- Randomized tests build random libraries, click random selections and actions, and check that every content survives and undo restores the library byte for byte.
 - Every action is written to a journal (`~/.local/share/deduper/journal.db`) before files change. Moves, Trash and link replacements can be undone from History or `deduper undo`. Interrupted batches are flagged on next launch.
 - Moved files keep their full original path under `dupes-found/<timestamp>/`, with a `MANIFEST.jsonl` so they can be restored by hand.
 - One `dupes-found` per drive: files on another drive go to `<that drive's mount point>/dupes-found/`, so every move is a single atomic rename and never a copy. If that drive is read-only, they fall back to `~/dupes-found` with a verified copy, and the dry run says so.
@@ -62,13 +80,23 @@ Measured in this repo's CI-like sandbox (4 cores):
 
 No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache/deduper/fingerprints.db` keyed by inode, size, mtime and ctime, so changed files are always re-read.
 
-## Install (Debian/Ubuntu .deb)
+## Install
+
+### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.0_amd64.deb
+sudo apt install ./deduper_0.2.1_amd64.deb
 ```
 
-Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews) and `poppler-utils` (PDF text). The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
+Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
+
+### Fedora/openSUSE (.rpm)
+
+`make rpm` builds `target/rpm/deduper-<version>-1.x86_64.rpm` from the release binaries.
+
+### Flatpak
+
+`packaging/flatpak/dev.deduper.Deduper.yml` builds against the GNOME 47 runtime with vendored crates (`scripts/flatpak-cargo-sources.py`). `make flatpak` builds and installs it for your user.
 
 ## Build and run
 
@@ -93,8 +121,8 @@ make test   # unit + integration tests of the core (safety invariants)
 make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
 ```
 
-- `tests/e2e/cli_e2e.py` (19 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`), and `empty-old` deletes only copies whose keeper is intact.
-- `tests/e2e/gui_e2e.py` (36 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty). Screenshots of each step land in `$E2E_SHOTS`.
+- `tests/e2e/cli_e2e.py` (29 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, and clones on file systems without support.
+- `tests/e2e/gui_e2e.py` (42+ checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty). Screenshots of each step land in `$E2E_SHOTS`.
   Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
 
 ## CLI
@@ -108,6 +136,18 @@ deduper history
 deduper empty-old                   # list moved duplicates older than 30 days (dry run)
 deduper empty-old --days 60 --execute
 deduper scan ~/Docs --json report.json && deduper apply report.json --action trash --execute
+deduper scan ~/Photos --format csv > dupes.csv
+deduper tidy ~/Downloads --execute      # empty folders, empty files, broken links -> Trash
+deduper restore ~/dupes-found/2026-11-26_101500 --execute
+deduper completions bash > ~/.local/share/bash-completion/completions/deduper
+```
+
+Defaults for any option can go in `~/.config/deduper/config.toml`:
+
+```toml
+mode = "exact,photos"
+exclude = ["Steam", "*.tmp"]
+ref = ["~/Pictures/Library"]
 ```
 
 The CLI is a dry run unless you pass `--execute`. Exit codes: 0 no duplicates, 1 duplicates found, 2 error, 3 partial.
@@ -118,16 +158,24 @@ The CLI is a dry run unless you pass `--execute`. Exit codes: 0 no duplicates, 1
 crates/deduper-core   scan, exact pipeline, similarity analyzers, rules, plan, journalled executor
 crates/deduper-cli    `deduper` command
 crates/deduper-gtk    `deduper-gtk` desktop app (GTK 4 + libadwaita)
-scripts/              fixture generator and screenshot helpers
+data/                 desktop file, metainfo, icons, systemd timer, file manager actions, man page
+packaging/            Flatpak manifest, RPM spec
+po/                   translation template
+scripts/              packaging, fixtures, benchmark and evaluation helpers
 ```
 
-## Not yet done (from the PRD)
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how a scan flows through the code and [CONTRIBUTING.md](CONTRIBUTING.md) to help.
 
-- HEIC/AVIF and RAW photo decoding (they are found by exact match only).
-- MOBI/AZW3 text extraction (exact match only).
-- `io_uring` reads, physical-offset ordering on HDDs, reflink replacement.
-- Flatpak packaging.
-- Saved scan profiles.
+## Privacy
+
+Deduper works entirely offline. It never sends your files, their names, fingerprints or anything else anywhere, has no telemetry and no update checks. Everything it stores (settings, the fingerprint cache, the action journal) stays in your home folder.
+
+## Not yet done
+
+- Matching a short clip inside a longer video, and looking inside archives (zip, tar).
+- `io_uring` reads and a live watch mode.
+- Translations: the setup is in place (`po/`), but no languages yet and only part of the interface is wrapped.
+- AppImage, and publishing to Flathub.
 
 ## Licence
 

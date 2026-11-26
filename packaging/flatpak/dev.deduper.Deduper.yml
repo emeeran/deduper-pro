@@ -1,0 +1,126 @@
+# Flatpak build of Deduper.  Build and install locally with:  make flatpak
+# Refresh the vendored crate list after changing dependencies:  scripts/flatpak-cargo-sources.py
+app-id: dev.deduper.Deduper
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: deduper-gtk
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # A duplicate finder has to read (and, when asked, move) the user's files.
+  - --filesystem=host
+  # Trash, desktop notifications and the weekly-check timer state.
+  - --talk-name=org.freedesktop.Notifications
+  - --filesystem=xdg-data/Trash
+add-extensions:
+  # FFmpeg for video fingerprints and previews.
+  org.freedesktop.Platform.ffmpeg-full:
+    directory: lib/ffmpeg
+    version: '24.08'
+    add-ld-path: .
+    autodelete: false
+cleanup-commands:
+  - mkdir -p /app/lib/ffmpeg
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/deduper/cargo
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - /share/man
+  - '*.a'
+modules:
+  # fpcalc (Chromaprint) for acoustic fingerprints; kissfft keeps it free of FFTW.
+  - name: chromaprint
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TOOLS=ON
+      - -DFFT_LIB=kissfft
+    sources:
+      - type: archive
+        url: https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-1.5.1.tar.gz
+        sha256: a1aad8fa3b8b18b78d3755b3767faff9abb67242e01b478ec9a64e190f335e1c  # verified
+    modules:
+      - name: ffmpeg-decoders
+        # fpcalc decodes audio with FFmpeg; build a small decoder-only FFmpeg for it.
+        config-opts:
+          - --disable-programs
+          - --disable-doc
+          - --disable-encoders
+          - --disable-muxers
+          - --enable-shared
+          - --disable-static
+        sources:
+          - type: archive
+            url: https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
+            # UNVERIFIED: ffmpeg.org was unreachable when this was written. Run
+            # `curl -L <url> | sha256sum` and put the result here before building.
+            sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+
+  # pdftotext for PDF text.
+  - name: poppler
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_UTILS=ON
+      - -DENABLE_CPP=OFF
+      - -DENABLE_GLIB=OFF
+      - -DENABLE_QT5=OFF
+      - -DENABLE_QT6=OFF
+      - -DENABLE_GPGME=OFF
+      - -DENABLE_LIBCURL=OFF
+      - -DENABLE_BOOST=OFF
+      - -DENABLE_NSS3=OFF
+      - -DBUILD_GTK_TESTS=OFF
+      - -DBUILD_CPP_TESTS=OFF
+      - -DBUILD_MANUAL_TESTS=OFF
+    sources:
+      - type: archive
+        url: https://poppler.freedesktop.org/poppler-24.08.0.tar.xz
+        # UNVERIFIED: freedesktop.org was unreachable when this was written. Run
+        # `curl -L <url> | sha256sum` and put the result here before building.
+        sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+
+  # heif-dec for HEIC/AVIF photos (libheif ships in the GNOME runtime; this adds its tools).
+  - name: libheif-tools
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DWITH_EXAMPLES=ON
+      - -DBUILD_TESTING=OFF
+      - -DWITH_GDK_PIXBUF=OFF
+    sources:
+      - type: archive
+        url: https://github.com/strukturag/libheif/releases/download/v1.19.5/libheif-1.19.5.tar.gz
+        sha256: d3cf0a76076115a070f9bc87cf5259b333a1f05806500045338798486d0afbaf  # verified
+
+  - name: deduper
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo --offline build --release --workspace
+      - install -Dm755 target/release/deduper -t /app/bin
+      - install -Dm755 target/release/deduper-gtk -t /app/bin
+      - install -Dm644 data/dev.deduper.Deduper.desktop -t /app/share/applications
+      - install -Dm644 data/dev.deduper.Deduper.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 data/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 data/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg -t /app/share/icons/hicolor/symbolic/apps
+      - for s in 16 24 32 48 64 128 256 512; do install -Dm644 data/icons/hicolor/${s}x${s}/apps/dev.deduper.Deduper.png -t /app/share/icons/hicolor/${s}x${s}/apps; done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - build-flatpak
+          - .flatpak-builder
+      - cargo-sources.json

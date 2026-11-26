@@ -124,9 +124,27 @@ fn parse() -> Result<Args, String> {
         return Err(format!("deduper {}", env!("CARGO_PKG_VERSION")));
     }
     let mut a = Args {
-        cmd, paths: vec![], refs: vec![], modes: None, min_size: None, excludes: vec![], hidden: false, no_cache: false,
-        threads: None, json: None, quiet: false, action: None, to: None, similar: false, prefer: vec![], avoid: vec![],
-        keep: None, execute: false, last: false, days: None, format: None,
+        cmd,
+        paths: vec![],
+        refs: vec![],
+        modes: None,
+        min_size: None,
+        excludes: vec![],
+        hidden: false,
+        no_cache: false,
+        threads: None,
+        json: None,
+        quiet: false,
+        action: None,
+        to: None,
+        similar: false,
+        prefer: vec![],
+        avoid: vec![],
+        keep: None,
+        execute: false,
+        last: false,
+        days: None,
+        format: None,
     };
     while let Some(x) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{} needs a value", name));
@@ -297,7 +315,10 @@ fn print_csv(r: &ScanResult) {
             println!(
                 "{},{},{},{},{},{},{},{},{},{},{},{}",
                 gi + 1,
-                match g.kind { MatchKind::Exact => "identical", MatchKind::Similar => "similar" },
+                match g.kind {
+                    MatchKind::Exact => "identical",
+                    MatchKind::Similar => "similar",
+                },
                 g.score,
                 g.detector,
                 csv_field(&f.path.to_string_lossy()),
@@ -390,7 +411,8 @@ complete -c deduper -n "__fish_seen_subcommand_from scan tidy" -a "(__fish_compl
 /// Scan the folders saved by the desktop app; notify when reclaimable space grew since last time.
 fn scheduled_check() -> Result<i32, String> {
     let cfg = deduper_core::paths::config_dir().ok_or("no config dir")?.join("settings.json");
-    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).map_err(|_| "the desktop app has no saved folders yet")?).map_err(|e| e.to_string())?;
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).map_err(|_| "the desktop app has no saved folders yet")?).map_err(|e| e.to_string())?;
     let mut opts = ScanOptions::default();
     for r in v["roots"].as_array().cloned().unwrap_or_default() {
         if let (Some(p), Some(prot)) = (r[0].as_str(), r[1].as_bool()) {
@@ -413,7 +435,11 @@ fn scheduled_check() -> Result<i32, String> {
     let r = engine::scan(&opts, &cancel, &|_| {});
     let now = r.reclaimable();
     let state = deduper_core::paths::data_home().ok_or("no data dir")?.join("deduper").join("last-check.json");
-    let before = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["reclaimable"].as_u64()).unwrap_or(0);
+    let before = std::fs::read_to_string(&state)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["reclaimable"].as_u64())
+        .unwrap_or(0);
     let _ = std::fs::create_dir_all(state.parent().unwrap());
     let _ = std::fs::write(&state, serde_json::json!({ "reclaimable": now, "groups": r.groups.len() }).to_string());
     println!("{} groups · {} reclaimable (last check: {})", r.groups.len(), fmt_size(now), fmt_size(before));
@@ -622,7 +648,12 @@ fn run() -> Result<i32, String> {
                 println!("  batch {:>4}  {:>5} files  {:>9}  {}", s.info.id, s.files, fmt_size(s.bytes), s.info.dirs.join(", "));
             }
             if !a.execute {
-                println!("\nDRY RUN: would permanently delete {} ({} batches older than {} days). Add --execute to empty them.", fmt_size(total), stale.len(), days);
+                println!(
+                    "\nDRY RUN: would permanently delete {} ({} batches older than {} days). Add --execute to empty them.",
+                    fmt_size(total),
+                    stale.len(),
+                    days
+                );
                 return Ok(1);
             }
             let mut code = 0;
@@ -639,7 +670,16 @@ fn run() -> Result<i32, String> {
         "history" => {
             let j = Journal::open_default().map_err(|e| e.to_string())?;
             for b in j.batches(50) {
-                println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, local_time(b.created), b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dirs.join(", "));
+                println!(
+                    "{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}",
+                    b.id,
+                    local_time(b.created),
+                    b.action,
+                    b.ops_done,
+                    fmt_size(b.bytes as u64),
+                    b.state,
+                    b.dirs.join(", ")
+                );
             }
             stale_hint(&j);
             Ok(0)

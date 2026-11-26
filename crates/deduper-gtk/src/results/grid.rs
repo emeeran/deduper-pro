@@ -47,7 +47,8 @@ impl Thumbs {
             while let Ok((idx, px)) = drx.recv().await {
                 let Some(t) = weak.upgrade() else { break };
                 let tex = px.map(|(w, h, rgba)| {
-                    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(rgba), w as usize * 4).upcast::<gdk::Texture>()
+                    gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(rgba), w as usize * 4)
+                        .upcast::<gdk::Texture>()
                 });
                 t.pending.borrow_mut().remove(&idx);
                 for p in t.waiting.borrow_mut().remove(&idx).unwrap_or_default() {

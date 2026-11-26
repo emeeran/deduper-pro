@@ -64,13 +64,7 @@ impl<'a> Walker<'a> {
 
     pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>) {
         // Nested roots: a file reachable from two roots is listed once, under the deepest root.
-        let mut roots: Vec<(usize, PathBuf)> = self
-            .opts
-            .roots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p)))
-            .collect();
+        let mut roots: Vec<(usize, PathBuf)> = self.opts.roots.iter().enumerate().filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p))).collect();
         // The same folder given twice (e.g. once as normal, once as protected) is scanned once,
         // and protected wins.
         roots.sort_by(|a, b| a.1.cmp(&b.1).then(self.opts.roots[b.0].reference.cmp(&self.opts.roots[a.0].reference)));
@@ -153,7 +147,7 @@ impl<'a> Walker<'a> {
             } else if md.is_file() {
                 self.visit_file(&path, root, &md);
                 let n = self.seen.load(Ordering::Relaxed);
-                if n % 2048 == 0 {
+                if n.is_multiple_of(2048) {
                     on_progress(n, self.bytes.load(Ordering::Relaxed));
                 }
             }

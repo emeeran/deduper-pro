@@ -120,12 +120,19 @@ pub fn raw_preview(path: &Path) -> Result<DynamicImage, String> {
 fn heif_decode(path: &Path) -> Result<DynamicImage, String> {
     let tmp = super::tools::TempPath::new("png");
     let ok = if let Some(h) = super::tools::heif_convert() {
-        std::process::Command::new(h).arg(path).arg(&tmp.0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+        std::process::Command::new(h)
+            .arg(path)
+            .arg(&tmp.0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
     } else {
         false
     };
     let ok = ok
-        || super::tools::ffmpeg().map_or(false, |f| {
+        || super::tools::ffmpeg().is_some_and(|f| {
             std::process::Command::new(f)
                 .args(["-v", "error", "-y", "-i"])
                 .arg(path)

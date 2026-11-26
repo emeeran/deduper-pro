@@ -35,22 +35,22 @@ impl ScanMode {
     }
     pub fn title(self) -> &'static str {
         match self {
-            ScanMode::Exact => "Identical files",
-            ScanMode::Photos => "Photos",
-            ScanMode::Music => "Music",
-            ScanMode::Videos => "Videos",
-            ScanMode::Documents => "Documents & ebooks",
-            ScanMode::Deep => "Deep scan",
+            ScanMode::Exact => crate::i18n::n_("Identical files"),
+            ScanMode::Photos => crate::i18n::n_("Photos"),
+            ScanMode::Music => crate::i18n::n_("Music"),
+            ScanMode::Videos => crate::i18n::n_("Videos"),
+            ScanMode::Documents => crate::i18n::n_("Documents & ebooks"),
+            ScanMode::Deep => crate::i18n::n_("Deep scan"),
         }
     }
     pub fn short(self) -> &'static str {
         match self {
-            ScanMode::Exact => "Byte-for-byte copies of any file",
-            ScanMode::Photos => "Copies, resized and re-saved photos",
-            ScanMode::Music => "Same song in any format or bitrate",
-            ScanMode::Videos => "Copies and re-encoded videos",
-            ScanMode::Documents => "Same text as PDF, EPUB, DOCX…",
-            ScanMode::Deep => "Everything above in one pass",
+            ScanMode::Exact => crate::i18n::n_("Byte-for-byte copies of any file"),
+            ScanMode::Photos => crate::i18n::n_("Copies, resized and re-saved photos"),
+            ScanMode::Music => crate::i18n::n_("Same song in any format or bitrate"),
+            ScanMode::Videos => crate::i18n::n_("Copies and re-encoded videos"),
+            ScanMode::Documents => crate::i18n::n_("Same text as PDF, EPUB, DOCX…"),
+            ScanMode::Deep => crate::i18n::n_("Everything above in one pass"),
         }
     }
     pub fn long(self) -> &'static str {
@@ -411,8 +411,8 @@ impl App {
             o.include_hidden = s.include_hidden;
             s.mode.options(&mut o);
             o.thresholds = match s.strictness {
-                0 => Thresholds { photo_phash: 3, photo_dhash: 6, audio_similarity: 0.92, doc_jaccard: 0.95, video_frames: 9, ..Default::default() },
-                2 => Thresholds { photo_phash: 10, photo_dhash: 14, audio_similarity: 0.75, doc_jaccard: 0.8, video_frames: 7, ..Default::default() },
+                0 => Thresholds { photo_phash: 3, photo_dhash: 6, audio_similarity: 0.92, doc_jaccard: 0.9, video_frames: 9, ..Default::default() },
+                2 => Thresholds { photo_phash: 10, photo_dhash: 14, audio_similarity: 0.75, doc_jaccard: 0.7, video_frames: 7, ..Default::default() },
                 _ => Thresholds::default(),
             };
             // Never scan the dupes-found folder itself.

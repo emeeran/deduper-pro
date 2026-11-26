@@ -32,7 +32,16 @@ fn rules_page(app: &Rc<App>) -> adw::PreferencesPage {
     let add_group = adw::PreferencesGroup::new();
     let adders = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     adders.set_halign(gtk::Align::Start);
-    let add_dd = gtk::DropDown::from_strings(&["Add a rule…", "Highest quality", "Richest metadata", "Oldest", "Newest", "Shortest path", "Name without copy markers", "Largest file"]);
+    let add_dd = gtk::DropDown::from_strings(&[
+        "Add a rule…",
+        "Highest quality",
+        "Richest metadata",
+        "Oldest",
+        "Newest",
+        "Shortest path",
+        "Name without copy markers",
+        "Largest file",
+    ]);
     add_dd.set_tooltip_text(Some("Add a rule at the end"));
     let prefer = gtk::Button::with_label("Prefer a Folder…");
     let avoid = gtk::Button::with_label("Avoid a Folder…");
@@ -270,7 +279,12 @@ fn set_timer(on: bool) -> Result<(), String> {
         if !system {
             let dir = deduper_core::paths::config_dir().and_then(|c| c.parent().map(|p| p.join("systemd/user"))).ok_or("no config folder")?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let cli = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("deduper"))).filter(|p| p.exists()).or_else(|| which("deduper")).ok_or("the deduper command was not found")?;
+            let cli = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("deduper")))
+                .filter(|p| p.exists())
+                .or_else(|| which("deduper"))
+                .ok_or("the deduper command was not found")?;
             let service = include_str!("../../../data/systemd/deduper-check.service").replace("/usr/bin/deduper", &cli.to_string_lossy());
             std::fs::write(dir.join("deduper-check.service"), service).map_err(|e| e.to_string())?;
             std::fs::write(dir.join("deduper-check.timer"), include_str!("../../../data/systemd/deduper-check.timer")).map_err(|e| e.to_string())?;

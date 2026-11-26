@@ -62,7 +62,10 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             }
             let roots = app.state.borrow().roots.clone();
             if roots.is_empty() {
-                let row = adw::ActionRow::builder().title("No folders yet").subtitle("Add the folders where duplicates might be, like Pictures or Downloads.").build();
+                let row = adw::ActionRow::builder()
+                    .title("No folders yet")
+                    .subtitle("Add the folders where duplicates might be, like Pictures or Downloads.")
+                    .build();
                 row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
                 list.append(&row);
             }
@@ -147,16 +150,29 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     const MAX_SIZES: [Option<u64>; 5] = [None, Some(100_000_000), Some(1_000_000_000), Some(4_000_000_000), Some(10_000_000_000)];
     let (min0, max0, strict0, hidden0) = {
         let s = app.state.borrow();
-        (MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1), MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0), s.strictness, s.include_hidden)
+        (
+            MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1),
+            MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0),
+            s.strictness,
+            s.include_hidden,
+        )
     };
-    let size_row = adw::ComboRow::builder().title("Ignore files smaller than").model(&gtk::StringList::new(&["Any size", "1 KB", "100 KB", "1 MB", "10 MB"])).selected(min0 as u32).build();
+    let size_row = adw::ComboRow::builder()
+        .title("Ignore files smaller than")
+        .model(&gtk::StringList::new(&["Any size", "1 KB", "100 KB", "1 MB", "10 MB"]))
+        .selected(min0 as u32)
+        .build();
     {
         let app = app.clone();
         size_row.connect_selected_notify(move |r| {
             app.state.borrow_mut().min_size = MIN_SIZES[r.selected() as usize % 5];
         });
     }
-    let max_row = adw::ComboRow::builder().title("Ignore files larger than").model(&gtk::StringList::new(&["No limit", "100 MB", "1 GB", "4 GB", "10 GB"])).selected(max0 as u32).build();
+    let max_row = adw::ComboRow::builder()
+        .title("Ignore files larger than")
+        .model(&gtk::StringList::new(&["No limit", "100 MB", "1 GB", "4 GB", "10 GB"]))
+        .selected(max0 as u32)
+        .build();
     {
         let app = app.clone();
         max_row.connect_selected_notify(move |r| {
@@ -190,7 +206,12 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         let (size_row, max_row, strict_row, hidden_row) = (size_row.clone(), max_row.clone(), strict_row.clone(), hidden_row.clone());
         let _ = app.clone().hooks.options_changed.set(Box::new(move || {
             let s = app.state.borrow();
-            let (a, b, c, d) = (MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1), MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0), s.strictness, s.include_hidden);
+            let (a, b, c, d) = (
+                MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1),
+                MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0),
+                s.strictness,
+                s.include_hidden,
+            );
             drop(s);
             size_row.set_selected(a as u32);
             max_row.set_selected(b as u32);
@@ -510,7 +531,16 @@ pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
     buttons.set_halign(gtk::Align::Center);
     buttons.append(&pause);
     buttons.append(&cancel);
-    for w in [step.upcast_ref::<gtk::Widget>(), spinner.upcast_ref(), title.upcast_ref(), stage.upcast_ref(), bar.upcast_ref(), detail.upcast_ref(), steps.upcast_ref(), buttons.upcast_ref()] {
+    for w in [
+        step.upcast_ref::<gtk::Widget>(),
+        spinner.upcast_ref(),
+        title.upcast_ref(),
+        stage.upcast_ref(),
+        bar.upcast_ref(),
+        detail.upcast_ref(),
+        steps.upcast_ref(),
+        buttons.upcast_ref(),
+    ] {
         b.append(w);
     }
     {

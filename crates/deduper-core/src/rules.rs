@@ -149,7 +149,7 @@ pub fn normalized_name(path: &Path) -> String {
     }
     let words: Vec<&str> = out.split_whitespace().collect();
     let mut words = words;
-    while words.len() > 1 && words.last().map_or(false, |w| w.chars().all(|c| c.is_ascii_digit()) && w.len() <= 3) {
+    while words.len() > 1 && words.last().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()) && w.len() <= 3) {
         words.pop();
     }
     format!("{}|{}", words.join(" "), ext)

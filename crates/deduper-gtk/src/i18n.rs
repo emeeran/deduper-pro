@@ -41,3 +41,8 @@ pub fn tr(s: &str) -> String {
         CStr::from_ptr(p).to_string_lossy().into_owned()
     }
 }
+
+/// Marks a string for extraction without translating it here (translate later with `tr`).
+pub const fn n_(s: &'static str) -> &'static str {
+    s
+}

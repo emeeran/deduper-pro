@@ -11,19 +11,7 @@ MAINT=${DEB_MAINTAINER:-Deduper Maintainers <maintainers@deduper.invalid>}
 STAGE=$(mktemp -d)/${PKG}_${VERSION}_${ARCH}
 OUT=target/deb; mkdir -p "$OUT"
 
-install -Dm755 target/release/deduper      "$STAGE/usr/bin/deduper"
-install -Dm755 target/release/deduper-gtk  "$STAGE/usr/bin/deduper-gtk"
-strip --strip-unneeded "$STAGE/usr/bin/deduper" "$STAGE/usr/bin/deduper-gtk"
-install -Dm644 data/dev.deduper.Deduper.desktop      "$STAGE/usr/share/applications/dev.deduper.Deduper.desktop"
-install -Dm644 data/dev.deduper.Deduper.metainfo.xml "$STAGE/usr/share/metainfo/dev.deduper.Deduper.metainfo.xml"
-install -Dm644 data/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg \
-  "$STAGE/usr/share/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg"
-install -Dm644 data/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg \
-  "$STAGE/usr/share/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg"
-for size in 16 24 32 48 64 128 256 512; do
-  install -Dm644 "data/icons/hicolor/${size}x${size}/apps/dev.deduper.Deduper.png" \
-    "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/dev.deduper.Deduper.png"
-done
+"$REPO/scripts/stage.sh" "$STAGE"
 DOC="$STAGE/usr/share/doc/$PKG"
 install -Dm644 README.md "$DOC/README.md"
 cat > "$DOC/copyright" <<COPY
@@ -44,7 +32,8 @@ SHLIBS=$(cd "$STAGE" && dpkg-shlibdeps -O usr/bin/deduper usr/bin/deduper-gtk 2>
 rm -rf "$STAGE/debian"
 
 # Helper tools for similar matching are hard dependencies so apt always installs them:
-#   fpcalc (music), ffmpeg/ffprobe (video + previews), pdftotext (PDF text), librsvg2-common (SVG icons).
+#   fpcalc (music), ffmpeg/ffprobe (video + previews), pdftotext (PDF text), librsvg2-common (SVG icons),
+#   heif-convert (HEIC/AVIF photos), notify-send (weekly check notifications).
 SIZE=$(du -sk --exclude=DEBIAN "$STAGE" | cut -f1)
 cat > "$STAGE/DEBIAN/control" <<CTRL
 Package: $PKG
@@ -52,7 +41,9 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: $MAINT
 Installed-Size: $SIZE
-Depends: $SHLIBS, libchromaprint-tools, ffmpeg, poppler-utils, librsvg2-common
+Depends: $SHLIBS, libchromaprint-tools, ffmpeg, poppler-utils, librsvg2-common, libheif-examples, libnotify-bin
+Recommends: libheif-plugin-libde265, libheif-plugin-aomdec | libheif-plugin-dav1d
+Suggests: python3-nautilus
 Section: utils
 Priority: optional
 Description: careful duplicate file finder for documents, photos, music and video

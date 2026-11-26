@@ -8,18 +8,13 @@ pub fn ext_lower(path: &Path) -> String {
 
 pub fn by_extension(ext: &str) -> Category {
     match ext {
-        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
-        | "avif" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "orf" | "rw2" | "raf"
-        | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw" => Category::Photo,
-        "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp"
-        | "ts" | "mts" | "m2ts" => Category::Video,
-        "mp3" | "flac" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "wav" | "wma" | "alac" | "aiff"
-        | "aif" | "ape" | "wv" => Category::Music,
+        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf"
+        | "sr2" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw" => Category::Photo,
+        "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp" | "ts" | "mts" | "m2ts" => Category::Video,
+        "mp3" | "flac" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "wav" | "wma" | "alac" | "aiff" | "aif" | "ape" | "wv" => Category::Music,
         "epub" | "mobi" | "azw" | "azw3" | "prc" | "fb2" | "djvu" | "cbz" | "cbr" => Category::Ebook,
-        "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "tex" | "xls" | "xlsx"
-        | "ods" | "ppt" | "pptx" | "odp" | "csv" | "html" | "htm" | "pages" | "key" | "numbers" => {
-            Category::Document
-        }
+        "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "tex" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" | "csv" | "html"
+        | "htm" | "pages" | "key" | "numbers" => Category::Document,
         _ => Category::Other,
     }
 }
@@ -28,9 +23,7 @@ pub fn by_extension(ext: &str) -> Category {
 pub fn by_magic(head: &[u8], ext: &str) -> Option<Category> {
     let h = head;
     let starts = |m: &[u8]| h.len() >= m.len() && &h[..m.len()] == m;
-    if starts(&[0xFF, 0xD8, 0xFF]) || starts(b"\x89PNG") || starts(b"GIF8") || starts(b"BM") && ext == "bmp"
-        || starts(b"II*\0") || starts(b"MM\0*")
-    {
+    if starts(&[0xFF, 0xD8, 0xFF]) || starts(b"\x89PNG") || starts(b"GIF8") || starts(b"BM") && ext == "bmp" || starts(b"II*\0") || starts(b"MM\0*") {
         return Some(Category::Photo);
     }
     if starts(b"RIFF") && h.len() >= 12 {

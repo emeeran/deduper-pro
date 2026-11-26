@@ -1,0 +1,7 @@
+[Nemo Action]
+Name=Find Duplicates
+Comment=Look for duplicate files with Deduper
+Exec=deduper-gtk %F
+Icon-Name=dev.deduper.Deduper
+Selection=notnone
+Extensions=dir;

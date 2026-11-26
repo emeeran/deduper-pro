@@ -92,7 +92,16 @@ impl Journal {
         st.query_map(params![limit as i64], |r| {
             let all: Option<String> = r.get(3)?;
             let dirs: Vec<String> = all.as_deref().unwrap_or("").lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
-            Ok(BatchInfo { id: r.get(0)?, created: r.get(1)?, action: r.get(2)?, dest: dirs.first().cloned(), dirs, state: r.get(4)?, bytes: r.get(5)?, ops_done: r.get(6)? })
+            Ok(BatchInfo {
+                id: r.get(0)?,
+                created: r.get(1)?,
+                action: r.get(2)?,
+                dest: dirs.first().cloned(),
+                dirs,
+                state: r.get(4)?,
+                bytes: r.get(5)?,
+                ops_done: r.get(6)?,
+            })
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
@@ -122,16 +131,15 @@ impl Journal {
 
     fn done_dsts(&self, batch: i64) -> Vec<(String, u64)> {
         let Ok(mut st) = self.conn.prepare("SELECT dst, size FROM op WHERE batch=?1 AND state='done' AND dst IS NOT NULL") else { return vec![] };
-        st.query_map(params![batch], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
-            .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+        st.query_map(params![batch], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
     /// Permanently delete a move batch's files from dupes-found. A file is only deleted while the
     /// copy that was kept still exists (and, for exact matches, is still byte-identical), so
     /// emptying can never remove the last copy. Returns (files deleted, bytes freed, files kept).
     pub fn empty_batch(&mut self, batch: i64) -> anyhow::Result<(usize, u64, Vec<(PathBuf, String)>)> {
-        let (action, dest): (String, Option<String>) = self.conn.query_row("SELECT action, dest FROM batch WHERE id=?1", params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let (action, dest): (String, Option<String>) =
+            self.conn.query_row("SELECT action, dest FROM batch WHERE id=?1", params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?;
         anyhow::ensure!(action == "move", "only moved files can be emptied");
         let roots: Vec<PathBuf> = dest.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
         let ops: Vec<(i64, String, String, u64, bool)> = {
@@ -178,7 +186,11 @@ impl Journal {
 
     pub fn last_undoable(&self) -> Option<i64> {
         self.conn
-            .query_row("SELECT id FROM batch WHERE state IN ('done','interrupted','partial','partially emptied') AND action != 'delete' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM batch WHERE state IN ('done','interrupted','partial','partially emptied') AND action != 'delete' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
             .optional()
             .ok()
             .flatten()
@@ -316,10 +328,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
         Action::MoveTo(_) => Some(plan.dest_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")),
         _ => None,
     };
-    journal.conn.execute(
-        "INSERT INTO batch(created, action, dest, state, bytes) VALUES(?1, ?2, ?3, 'running', 0)",
-        params![now(), plan.action.key(), dest],
-    )?;
+    journal.conn.execute("INSERT INTO batch(created, action, dest, state, bytes) VALUES(?1, ?2, ?3, 'running', 0)", params![now(), plan.action.key(), dest])?;
     let batch_id = journal.conn.last_insert_rowid();
     let mut rep = ExecReport { batch_id, ..Default::default() };
     // One MANIFEST.jsonl per batch folder (one per drive), opened on first use.
@@ -355,7 +364,17 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
         let planned_dst = op.dst.clone().map(|p| p.to_string_lossy().into_owned());
         journal.conn.execute(
             "INSERT INTO op(batch, seq, src, dst, keeper, size, mtime, mode, state, exact) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending',?9)",
-            params![batch_id, seq as i64, op.src.to_string_lossy(), planned_dst, op.keeper.to_string_lossy(), op.size as i64, op.mtime_ns, op.mode, op.exact as i64],
+            params![
+                batch_id,
+                seq as i64,
+                op.src.to_string_lossy(),
+                planned_dst,
+                op.keeper.to_string_lossy(),
+                op.size as i64,
+                op.mtime_ns,
+                op.mode,
+                op.exact as i64
+            ],
         )?;
         let result: std::io::Result<Option<PathBuf>> = match &plan.action {
             Action::MoveTo(_) => {
@@ -385,7 +404,9 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     params![batch_id, seq as i64, dst.as_ref().map(|d| d.to_string_lossy().into_owned())],
                 )?;
                 let batch_root = match (&plan.action, &dst) {
-                    (Action::MoveTo(_), Some(d)) => d.ancestors().find(|a| a.file_name().map(|n| n == plan.batch.as_str()).unwrap_or(false)).map(|p| p.to_path_buf()),
+                    (Action::MoveTo(_), Some(d)) => {
+                        d.ancestors().find(|a| a.file_name().map(|n| n == plan.batch.as_str()).unwrap_or(false)).map(|p| p.to_path_buf())
+                    }
                     _ => None,
                 };
                 let manifest = batch_root.and_then(|root| {
