@@ -117,6 +117,51 @@ pub fn drive_kind(path: &Path) -> DriveKind {
     DriveKind::Unknown
 }
 
+fn statfs_type(path: &Path) -> Option<u64> {
+    let mut p = path.to_path_buf();
+    while !p.exists() {
+        if !p.pop() {
+            return None;
+        }
+    }
+    let c = std::ffi::CString::new(p.as_os_str().to_string_lossy().as_bytes()).ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid NUL-terminated path and a zeroed out-struct of the right type.
+    (unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0).then_some(st.f_type as u64)
+}
+
+/// "btrfs" or "ZFS" when the path is on a file system that commonly keeps snapshots.
+pub fn snapshot_fs(path: &Path) -> Option<&'static str> {
+    match statfs_type(path)? {
+        0x9123_683E => Some("btrfs"),
+        0x2FC1_2FC1 => Some("ZFS"),
+        0xCA45_1A4E => Some("bcachefs"),
+        _ => None,
+    }
+}
+
+/// Free and total bytes on the file system holding `path`.
+pub fn free_space(path: &Path) -> Option<(u64, u64)> {
+    let mut p = path.to_path_buf();
+    while !p.exists() {
+        if !p.pop() {
+            return None;
+        }
+    }
+    let c = std::ffi::CString::new(p.as_os_str().to_string_lossy().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some((st.f_bavail as u64 * st.f_frsize as u64, st.f_blocks as u64 * st.f_frsize as u64))
+}
+
+/// Folder that holds permanently deleted files for a few seconds, so the delete can be undone.
+pub fn staging_dir() -> PathBuf {
+    data_home().map(|d| d.join("deduper/pending-delete")).unwrap_or_else(|| std::env::temp_dir().join("deduper-pending-delete"))
+}
+
 /// Physical byte offset of a file's first extent (FIEMAP), for reading spinning disks in order.
 pub fn physical_offset(path: &Path) -> Option<u64> {
     use std::os::unix::io::AsRawFd;

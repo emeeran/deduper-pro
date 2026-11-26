@@ -17,6 +17,9 @@ pub enum Action {
     Hardlink,
     /// Replace with a symlink to the keeper (exact groups only).
     Symlink,
+    /// Replace with a copy-on-write clone of the keeper (exact groups, btrfs/XFS/bcachefs). The
+    /// file stays independent (editing one never changes the other) but shares disk blocks.
+    Reflink,
 }
 
 impl Action {
@@ -27,6 +30,7 @@ impl Action {
             Action::Delete => "Permanently delete",
             Action::Hardlink => "Replace with hardlinks",
             Action::Symlink => "Replace with symlinks",
+            Action::Reflink => "Replace with copy-on-write clones",
         }
     }
     pub fn key(&self) -> &'static str {
@@ -36,6 +40,7 @@ impl Action {
             Action::Delete => "delete",
             Action::Hardlink => "hardlink",
             Action::Symlink => "symlink",
+            Action::Reflink => "reflink",
         }
     }
 }
@@ -138,7 +143,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
             let identical = exact || (g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] != 0
                 && g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] == g.exact_sets[g.members.iter().position(|&x| x == keeper).unwrap()]);
             match &action {
-                Action::Delete | Action::Hardlink | Action::Symlink if !identical => {
+                Action::Delete | Action::Hardlink | Action::Symlink | Action::Reflink if !identical => {
                     return Err(format!(
                         "{} only looks similar to its keeper. Similar files can be moved to dupes-found or the Trash, not {}.",
                         f.path.display(),
@@ -147,6 +152,10 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                 }
                 Action::Hardlink if f.dev != kf.dev => {
                     warnings.push(format!("Skipped {}: hardlinks cannot cross filesystems.", f.path.display()));
+                    continue;
+                }
+                Action::Reflink if f.dev != kf.dev => {
+                    warnings.push(format!("Skipped {}: clones cannot cross filesystems.", f.path.display()));
                     continue;
                 }
                 _ => {}
@@ -197,6 +206,29 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
     }
     if ops.iter().any(|o| dest_roots.iter().any(|d| d.starts_with(&o.src))) {
         return Err("The dupes-found folder cannot be inside a file being moved.".into());
+    }
+    // Space facts the user should know before confirming.
+    let removes = matches!(action, Action::Delete | Action::Trash | Action::MoveTo(_) | Action::Hardlink | Action::Reflink | Action::Symlink);
+    if removes {
+        let shared = ops.iter().filter(|o| r.files[o.file].nlink > 1).count();
+        if shared > 0 {
+            warnings.push(format!(
+                "{} of these files have other hardlinks outside this scan; removing them frees no space until every link is gone.",
+                shared
+            ));
+        }
+        let mut snap_fs: Vec<&'static str> = ops.iter().filter_map(|o| crate::paths::snapshot_fs(&o.src)).collect();
+        snap_fs.sort();
+        snap_fs.dedup();
+        if !snap_fs.is_empty() {
+            warnings.push(format!(
+                "These files are on {}. If you keep snapshots, the space comes back only after the snapshots that hold these files are deleted.",
+                snap_fs.join(" and ")
+            ));
+        }
+    }
+    if action == Action::Hardlink && !ops.is_empty() {
+        warnings.push("Hardlinked copies are one file with several names: editing any of them changes all of them.".into());
     }
     let bytes = ops.iter().map(|o| o.size).sum();
     Ok(Plan { action, batch, ops, bytes, warnings, dest_roots })

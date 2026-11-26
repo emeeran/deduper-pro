@@ -170,3 +170,113 @@ fn copy_markers() {
         assert_eq!(has_copy_marker(Path::new(name)), yes, "{}", name);
     }
 }
+
+// ---------------------------------------------------------------- randomized invariants
+
+/// Small deterministic PRNG (xorshift) so failures reproduce from the seed.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+fn content_hashes(dir: &Path) -> std::collections::HashMap<Vec<u8>, usize> {
+    let mut m = std::collections::HashMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                stack.push(p);
+            } else if t.is_file() {
+                *m.entry(fs::read(&p).unwrap()).or_insert(0) += 1;
+            }
+        }
+    }
+    m
+}
+
+/// Random libraries, random selections, random rules and actions: whatever the user clicks,
+/// build_plan must keep one copy per group, never touch protected files, and never permanently
+/// delete or link a file that is not byte-identical. Executing and undoing must round-trip.
+#[test]
+fn randomized_plans_keep_every_content_and_undo_round_trips() {
+    let mut executed = 0;
+    for seed in 1..=80u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let t = tempfile::tempdir().unwrap();
+        let lib = t.path().join("lib");
+        let prot = t.path().join("protected");
+        let n_contents = 2 + rng.below(6) as u8;
+        for c in 0..n_contents {
+            let copies = 1 + rng.below(4);
+            let len = 2_000 + rng.below(20_000) as usize;
+            for k in 0..copies {
+                let dir = if rng.below(5) == 0 { &prot } else { &lib };
+                write(&dir.join(format!("d{}/f{}_{}{}.bin", rng.below(3), c, k, if rng.below(3) == 0 { " (1)" } else { "" })), &blob(c, len));
+            }
+        }
+        let _ = fs::create_dir_all(&prot);
+        let before_lib = content_hashes(&lib);
+        let before_prot = content_hashes(&prot);
+        let r = scan(vec![root(&lib, false), root(&prot, true)]);
+        let rules = default_rules();
+        let mut sel = if rng.below(4) > 0 { auto_select(&r, &rules, true) } else { Selection::empty(&r) };
+        // Random extra marks, including marking whole groups and keepers.
+        for _ in 0..rng.below(3) {
+            let f = rng.below(r.files.len() as u64) as usize;
+            if f < sel.marked.len() {
+                sel.marked[f] = !sel.marked[f];
+            }
+        }
+        let action = match rng.below(4) {
+            0 => Action::MoveTo(t.path().join("dupes")),
+            1 => Action::Delete,
+            2 => Action::Hardlink,
+            _ => Action::Trash,
+        };
+        let plan = match build_plan(&r, &sel, action.clone(), false) {
+            Ok(p) => p,
+            Err(_) => continue, // refusing is always safe
+        };
+        // Invariants on the plan.
+        for (gi, g) in r.groups.iter().enumerate() {
+            let removed = plan.ops.iter().filter(|o| o.group == gi).count();
+            assert!(removed < g.members.len(), "seed {}: group {} loses every copy", seed, gi);
+        }
+        for o in &plan.ops {
+            assert!(!r.files[o.file].reference, "seed {}: protected file in plan", seed);
+            if matches!(action, Action::Delete | Action::Hardlink) {
+                assert!(o.exact, "seed {}: non-identical file in a destructive plan", seed);
+            }
+            assert_ne!(o.src, o.keeper, "seed {}: a file is its own keeper", seed);
+        }
+        if matches!(action, Action::Trash) {
+            continue; // the test machine's Trash is not ours to fill
+        }
+        let jpath = t.path().join("journal.db");
+        let mut j = Journal::open(&jpath).unwrap();
+        let rep = execute(&plan, &mut j, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        executed += (rep.done > 0) as usize;
+        // Every distinct content is still in the library or the protected folder.
+        let after_lib = content_hashes(&lib);
+        let after_prot = content_hashes(&prot);
+        for k in before_lib.keys() {
+            assert!(after_lib.contains_key(k) || after_prot.contains_key(k), "seed {}: a content vanished", seed);
+        }
+        assert_eq!(before_prot, after_prot, "seed {}: protected folder changed", seed);
+        if !matches!(action, Action::Delete) && rep.done > 0 {
+            undo(&mut j, rep.batch_id).unwrap();
+            assert_eq!(content_hashes(&lib), before_lib, "seed {}: undo did not restore the library", seed);
+        }
+    }
+    assert!(executed >= 20, "only {} random plans executed", executed);
+}

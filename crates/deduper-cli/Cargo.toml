@@ -9,6 +9,7 @@ name = "deduper"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 deduper-core = { path = "../deduper-core" }
 anyhow = "1"
 serde_json = "1"

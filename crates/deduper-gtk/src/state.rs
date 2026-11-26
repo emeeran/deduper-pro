@@ -90,7 +90,7 @@ pub struct State {
     /// Files already acted on in this session (hidden from results).
     pub removed: HashSet<usize>,
     pub dest: PathBuf,
-    pub action: u32, // 0 move, 1 trash, 2 delete, 3 hardlink
+    pub action: u32, // 0 move, 1 trash, 2 delete, 3 hardlink, 4 reflink
     pub cancel: Option<Arc<AtomicBool>>,
     pub filter: Option<Category>,
     pub search: String,
@@ -227,7 +227,7 @@ impl App {
             s.strictness = st.strictness.min(2);
             s.include_hidden = st.include_hidden;
             s.include_similar = st.include_similar;
-            s.action = st.action.min(3);
+            s.action = st.action.min(4);
             if let Some(d) = st.dest {
                 s.dest = d;
             }
@@ -381,6 +381,7 @@ impl App {
             1 => Action::Trash,
             2 => Action::Delete,
             3 => Action::Hardlink,
+            4 => Action::Reflink,
             _ => Action::MoveTo(s.dest.clone()),
         }
     }
@@ -416,6 +417,7 @@ impl App {
             };
             // Never scan the dupes-found folder itself.
             o.excludes.push(s.dest.to_string_lossy().into_owned());
+            o.excludes.push(deduper_core::paths::staging_dir().to_string_lossy().into_owned());
             o
         }
     }

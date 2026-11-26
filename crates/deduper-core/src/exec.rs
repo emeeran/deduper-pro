@@ -324,7 +324,12 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     let mut rep = ExecReport { batch_id, ..Default::default() };
     // One MANIFEST.jsonl per batch folder (one per drive), opened on first use.
     let mut manifests: std::collections::HashMap<PathBuf, fs::File> = std::collections::HashMap::new();
+    // Test hook: abort the process after N files, as a crash or power cut would.
+    let crash_after: Option<usize> = std::env::var("DEDUPER_TEST_CRASH_AFTER").ok().and_then(|v| v.parse().ok());
     for (seq, op) in plan.ops.iter().enumerate() {
+        if crash_after == Some(rep.done) {
+            std::process::abort();
+        }
         progress(seq, plan.ops.len());
         if cancel.load(Ordering::Relaxed) {
             rep.cancelled = true;
@@ -334,7 +339,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
             rep.skipped.push((op.src.clone(), why));
             continue;
         }
-        if matches!(plan.action, Action::Delete | Action::Hardlink | Action::Symlink) {
+        if matches!(plan.action, Action::Delete | Action::Hardlink | Action::Symlink | Action::Reflink) {
             match files_identical(&op.src, &op.keeper) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -359,6 +364,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
             }
             Action::Trash => trash_file(&op.src).map(Some),
             Action::Delete => fs::remove_file(&op.src).map(|_| None),
+            Action::Reflink => reflink_replace(&op.src, &op.keeper, op.mode, op.mtime_ns).map(|_| None),
             Action::Hardlink | Action::Symlink => {
                 let tmp = op.src.with_file_name(format!(".{}.deduper-link", op.src.file_name().unwrap_or_default().to_string_lossy()));
                 let made = if plan.action == Action::Hardlink {
@@ -411,6 +417,59 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     Ok(rep)
 }
 
+/// Replace `src` with a copy-on-write clone of `keeper` (FICLONE), keeping src's mode and mtime.
+/// Fails cleanly (leaving src untouched) on file systems without clone support.
+pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::io::AsRawFd;
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    let tmp = src.with_file_name(format!(".{}.deduper-clone", src.file_name().unwrap_or_default().to_string_lossy()));
+    let res = (|| -> std::io::Result<()> {
+        let from = fs::File::open(keeper)?;
+        let to = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        // SAFETY: both descriptors are open for the duration of the call.
+        if unsafe { libc::ioctl(to.as_raw_fd(), FICLONE as _, from.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o7777))?;
+        to.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64))?;
+        to.sync_all()?;
+        fs::rename(&tmp, src)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res.map_err(|e| {
+        if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EXDEV) || e.raw_os_error() == Some(libc::EINVAL) {
+            std::io::Error::new(e.kind(), "this file system does not support copy-on-write clones (use btrfs, XFS or bcachefs)")
+        } else {
+            e
+        }
+    })
+}
+
+impl Journal {
+    /// Mark a batch moved into the staging folder as a pending permanent delete.
+    pub fn mark_staged(&mut self, batch: i64) -> anyhow::Result<()> {
+        self.conn.execute("UPDATE batch SET state='staged' WHERE id=?1", params![batch])?;
+        Ok(())
+    }
+
+    /// Batches still waiting to be permanently deleted (the app closed during the undo window).
+    pub fn staged_batches(&self) -> Vec<i64> {
+        let Ok(mut st) = self.conn.prepare("SELECT id FROM batch WHERE state='staged' ORDER BY id") else { return vec![] };
+        st.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Finish a staged delete: remove the staged files (each re-verified against its keeper) and
+    /// record the batch as a permanent delete.
+    pub fn finish_staged(&mut self, batch: i64) -> anyhow::Result<(usize, u64, Vec<(PathBuf, String)>)> {
+        let r = self.empty_batch(batch)?;
+        self.conn.execute("UPDATE batch SET action='delete', state=?2 WHERE id=?1", params![batch, if r.2.is_empty() { "done" } else { "partial" }])?;
+        Ok(r)
+    }
+}
+
 pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> {
     let action: String = journal.conn.query_row("SELECT action FROM batch WHERE id=?1", params![batch_id], |r| r.get(0))?;
     let ops: Vec<(i64, String, Option<String>, String, i64, u32)> = {
@@ -418,6 +477,24 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
         let rows = st.query_map(params![batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
         rows.flatten().collect()
     };
+    // A crash between the move and its journal update leaves an op "pending" with the file
+    // already at its destination: put it back too.
+    if action == "move" {
+        let pending: Vec<(i64, String, String)> = {
+            let mut st = journal.conn.prepare("SELECT seq, src, dst FROM op WHERE batch=?1 AND state='pending' AND dst IS NOT NULL")?;
+            let rows = st.query_map(params![batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.flatten().collect()
+        };
+        let mut recovered = 0usize;
+        for (seq, src, dst) in pending {
+            let (src, dst) = (PathBuf::from(src), PathBuf::from(dst));
+            if src.symlink_metadata().is_err() && dst.is_file() && move_file(&dst, &src).is_ok() {
+                recovered += 1;
+            }
+            journal.conn.execute("UPDATE op SET state='undone' WHERE batch=?1 AND seq=?2", params![batch_id, seq])?;
+        }
+        let _ = recovered;
+    }
     let mut rep = UndoReport::default();
     for (seq, src, dst, keeper, mtime, mode) in ops {
         let src = PathBuf::from(src);
@@ -438,7 +515,7 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
                     })
                 }
             }
-            "hardlink" | "symlink" => {
+            "hardlink" | "symlink" | "reflink" => {
                 // Restore an independent copy with the original mode and mtime.
                 let keeper = PathBuf::from(keeper);
                 let tmp = src.with_file_name(format!(".{}.deduper-restore", src.file_name().unwrap_or_default().to_string_lossy()));

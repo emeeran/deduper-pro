@@ -333,6 +333,114 @@ def test_empty_old_batches():
     sh("undo", check=0)
     assert os.path.exists(man[0]["original"]) and os.path.exists(man[1]["original"])
 
+
+# ---------------------------------------------------------------- 0.2.1 features
+
+def test_new_formats():
+    fresh()
+    d = os.path.join(WORK, "formats")
+    shutil.rmtree(d, ignore_errors=True)
+    subprocess.run([sys.executable, os.path.join(REPO, "tests/e2e/fixtures/formats.py"), d], check=True, capture_output=True)
+    p = sh("scan", d, "--mode", "all", "--json", "-", "-q", "--no-cache")
+    r = json.loads(p.stdout)
+    groups = [(g["detector"], sorted(os.path.relpath(r["files"][m]["path"], d) for m in g["members"])) for g in r["groups"]]
+    def has(det, *names):
+        return any(gd == det and all(n in members for n in names) for gd, members in groups)
+    assert has("text", "Books/Harbor Lights.mobi", "Books/harbor_lights.epub"), groups
+    assert has("text", "Comics/Issue 1.cbz", "Comics/issue1_lowres.cbz"), groups
+    assert has("photo", "Camera/DSC_0042.NEF", "Camera/DSC_0042.JPG", "Backup/shot.avif"), groups
+    assert has("name", "Names/Quarterly Report.pdf", "Names/Quarterly Report (1).pdf"), groups
+    # Acting on similar groups never moves the RAW's own JPEG, and never acts on name-only groups.
+    out = sh("scan", d, "--mode", "all", "--action", "move", "--similar", "--no-cache").stdout
+    assert "Camera/DSC_0042.JPG ->" not in out and "Camera/DSC_0042.NEF ->" not in out, out
+    assert "Names/" not in out.split("DRY RUN")[1], out
+
+def test_duplicate_folders():
+    fresh()
+    shutil.copytree(f"{LIB}/Docs", f"{LIB}/Backup/Docs copy", symlinks=True)
+    r = json.loads(sh("scan", LIB, "--json", "-", "-q", "--no-cache").stdout)
+    pairs = [sorted(rel(x) for x in fg["dirs"]) for fg in r.get("folders", [])]
+    assert ["Backup/Docs copy", "Docs"] in pairs, pairs
+    txt = sh("scan", LIB, "--no-cache").stdout
+    assert "duplicate folder" in txt.lower(), txt[-800:]
+
+def test_tidy_then_undo():
+    fresh()
+    os.makedirs(f"{LIB}/Empty/Nested")
+    open(f"{LIB}/Docs/blank.txt", "w").close()
+    os.symlink(f"{LIB}/nowhere.txt", f"{LIB}/Docs/dangling")
+    dry = sh("tidy", LIB).stdout
+    for want in ("Empty folder", "Empty file", "Broken link", "DRY RUN"):
+        assert want in dry, dry
+    assert "Nested" not in dry, "only the top-most empty folder is listed"
+    assert os.path.isdir(f"{LIB}/Empty/Nested")
+    sh("tidy", LIB, "--execute", check=0)
+    assert not os.path.exists(f"{LIB}/Empty") and not os.path.exists(f"{LIB}/Docs/blank.txt") and not os.path.lexists(f"{LIB}/Docs/dangling")
+    sh("undo", check=0)
+    assert os.path.isdir(f"{LIB}/Empty/Nested") and os.path.exists(f"{LIB}/Docs/blank.txt") and os.path.islink(f"{LIB}/Docs/dangling")
+
+def test_restore_from_manifest_without_journal():
+    fresh()
+    before = snapshot(LIB)
+    sh("scan", LIB, "--ref", f"{LIB}/Protected", "--action", "move", "--to", f"{HOME}/dupes", "--execute")
+    batch = [os.path.join(f"{HOME}/dupes", b) for b in os.listdir(f"{HOME}/dupes")][0]
+    assert os.path.exists(f"{batch}/MANIFEST.jsonl")
+    shutil.rmtree(f"{HOME}/.local/share/deduper")  # journal gone
+    dry = sh("restore", batch, check=0).stdout
+    assert "DRY RUN" in dry, dry
+    sh("restore", batch, "--execute", check=0)
+    assert snapshot(LIB) == before
+
+def test_csv_output():
+    fresh()
+    p = sh("scan", LIB, "--format", "csv", "--no-cache")
+    lines = p.stdout.strip().splitlines()
+    assert lines[0].startswith("group,kind,score,detector,path,size"), lines[0]
+    assert len(lines) > 2 and all(l.count(",") >= 11 for l in lines[1:]), lines[:3]
+
+def test_config_file_defaults():
+    fresh()
+    os.makedirs(f"{HOME}/.config/deduper", exist_ok=True)
+    open(f"{HOME}/.config/deduper/config.toml", "w").write("exclude = ['Downloads']\nmin_size = 1\n")
+    r = json.loads(sh("scan", LIB, "--json", "-", "-q", "--no-cache").stdout)
+    assert not any("/Downloads/" in f["path"] for f in r["files"]), "config exclusions ignored"
+
+def test_cache_stats_and_clear():
+    fresh()
+    sh("scan", LIB, "--mode", "photos")
+    st = sh("cache", "stats", check=0).stdout
+    n = int(st.split()[0])
+    assert n > 0, st
+    sh("cache", "clear", check=0)
+    assert sh("cache", "stats", check=0).stdout.startswith("0 fingerprints")
+
+def test_completions():
+    for shell, marker in (("bash", "complete -F"), ("zsh", "#compdef"), ("fish", "complete -c deduper")):
+        assert marker in sh("completions", shell, check=0).stdout, shell
+
+def test_crash_mid_move_then_undo():
+    fresh()
+    before = snapshot(LIB)
+    p = sh("scan", LIB, "--ref", f"{LIB}/Protected", "--action", "move", "--to", f"{HOME}/dupes", "--execute", env_extra={"DEDUPER_TEST_CRASH_AFTER": "1"})
+    assert p.returncode < 0, f"expected a simulated crash, got exit {p.returncode}"
+    h = sh("history", check=0).stdout
+    assert "interrupted" in h, h
+    batch_id = h.split()[0]
+    sh("undo", batch_id, check=0)
+    assert snapshot(LIB) == before, "library not restored after a crash"
+
+def test_reflink_skips_cleanly_without_cow():
+    fresh()
+    before = snapshot(LIB)
+    p = sh("scan", LIB, "--ref", f"{LIB}/Protected", "--action", "reflink", "--execute")
+    after = snapshot(LIB)
+    fs = subprocess.run(["stat", "-f", "-c", "%T", LIB], capture_output=True, text=True).stdout.strip()
+    if fs not in ("btrfs", "xfs", "bcachefs"):
+        assert before == after, "files changed on a file system without clones"
+        assert "copy-on-write" in p.stdout + p.stderr, p.stdout[-500:]
+    else:
+        assert {k: v[0] for k, v in before.items()} == {k: v[0] for k, v in after.items()}
+
 # ---------------------------------------------------------------- runner
 
 def main():

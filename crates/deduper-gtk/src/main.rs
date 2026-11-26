@@ -402,6 +402,7 @@ fn build_window(app: &adw::Application) -> Rc<App> {
     {
         let a = app_state.clone();
         let tour = first_run && std::env::var_os("DEDUPER_AUTOSCAN").is_none() && std::env::var_os("DEDUPER_NO_TOUR").is_none();
+        results::finish_pending_deletes(&a);
         glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
             if tour {
                 tour::open(&a);

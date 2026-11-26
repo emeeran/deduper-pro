@@ -44,7 +44,7 @@ SCAN OPTIONS:
   --quiet              Only print the summary line
 
 ACTION OPTIONS:
-  --action <A>         move | trash | delete | hardlink | symlink
+  --action <A>         move | trash | delete | hardlink | symlink | reflink
   --to <DIR>           Destination for move (default ~/dupes-found)
   --similar            Also act on similar (not byte-identical) groups
   --prefer <PATH>      Keeper rule: prefer files under PATH (repeatable)
@@ -220,6 +220,7 @@ fn action_from(a: &Args) -> Result<Option<Action>, String> {
         Some("trash") => Some(Action::Trash),
         Some("delete") => Some(Action::Delete),
         Some("hardlink") => Some(Action::Hardlink),
+        Some("reflink") => Some(Action::Reflink),
         Some("symlink") => Some(Action::Symlink),
         Some(x) => return Err(format!("unknown action {}", x)),
     })
@@ -275,6 +276,17 @@ fn csv_field(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+/// "2026-11-26 14:05" in local time.
+fn local_time(secs: i64) -> String {
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r writes into our zeroed struct and reads the time value we pass.
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return secs.to_string();
+    }
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
 fn print_csv(r: &ScanResult) {
@@ -627,7 +639,7 @@ fn run() -> Result<i32, String> {
         "history" => {
             let j = Journal::open_default().map_err(|e| e.to_string())?;
             for b in j.batches(50) {
-                println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, b.created, b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dirs.join(", "));
+                println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, local_time(b.created), b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dirs.join(", "));
             }
             stale_hint(&j);
             Ok(0)

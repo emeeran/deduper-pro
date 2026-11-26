@@ -268,7 +268,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
 
     // Bottom action bar.
     let action_bar = gtk::ActionBar::new();
-    let action_dd = gtk::DropDown::from_strings(&["Move to dupes-found folder", "Move to Trash", "Delete permanently", "Replace with hardlinks"]);
+    let action_dd = gtk::DropDown::from_strings(&["Move to dupes-found folder", "Move to Trash", "Delete permanently", "Replace with hardlinks", "Replace with copy-on-write clones"]);
     action_dd.set_tooltip_text(Some("What to do with the selected files"));
     let dest_btn = gtk::Button::new();
     dest_btn.add_css_class("flat");
@@ -1654,9 +1654,13 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         ),
         Action::MoveTo(d) => (format!("They will be moved to {}, keeping their original folder layout.", d.join(&plan.batch).display()), "You can undo this from History."),
         Action::Trash => ("They will be moved to the Trash.".to_string(), "You can undo this from History or restore from the Trash."),
-        Action::Delete => ("They will be deleted permanently after a byte-for-byte check against the copy that stays.".to_string(), "This cannot be undone."),
+        Action::Delete => ("They will be deleted permanently after a byte-for-byte check against the copy that stays.".to_string(), "You have 15 seconds to undo; after that it is final."),
         Action::Hardlink => ("Each will be replaced by a hardlink to the copy that stays, freeing the space while keeping every path working.".to_string(), "You can undo this from History."),
         Action::Symlink => ("Each will be replaced by a symlink to the copy that stays.".to_string(), "You can undo this from History."),
+        Action::Reflink => (
+            "Each will be replaced by a copy-on-write clone of the copy that stays: still a separate file you can edit, but sharing the same disk blocks. Needs btrfs, XFS or bcachefs.".to_string(),
+            "You can undo this from History.",
+        ),
     };
     let body = format!("{} {} Every file is re-checked just before it is touched; anything that changed since the scan is skipped.", where_, undo_note);
     let d = adw::AlertDialog::new(Some(&format!("{}?", plan.summary())), Some(&body));
@@ -1684,6 +1688,42 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         list.append(&l);
         list.append(&entry);
     }
+    // Free space on each affected drive, and what this action does to it.
+    let mut drives: Vec<(u64, PathBuf, u64)> = Vec::new();
+    for op in &plan.ops {
+        let dev = deduper_core::paths::device_of(&op.src).unwrap_or(0);
+        match drives.iter_mut().find(|d| d.0 == dev) {
+            Some(d) => d.2 += op.size,
+            None => drives.push((dev, deduper_core::paths::mount_root(&op.src), op.size)),
+        }
+    }
+    for (_, root, bytes) in &drives {
+        if let Some((free, _)) = deduper_core::paths::free_space(root) {
+            let effect = match plan.action {
+                Action::MoveTo(_) => "space comes back when dupes-found is emptied".to_string(),
+                Action::Trash => "space comes back when the Trash is emptied".to_string(),
+                _ => format!("about {} more", fmt_size(*bytes)),
+            };
+            let l = gtk::Label::new(Some(&format!("{}: {} free now · {}", root.display(), fmt_size(free), effect)));
+            l.set_xalign(0.0);
+            l.set_wrap(true);
+            l.add_css_class("caption");
+            l.add_css_class("dim-label");
+            if list.first_child().is_some() && drives.first().map(|d| &d.1) == Some(root) {
+                l.set_margin_top(8);
+            }
+            list.append(&l);
+        }
+    }
+    for w in &plan.warnings {
+        let l = gtk::Label::new(Some(&format!("⚠ {}", w)));
+        l.set_xalign(0.0);
+        l.set_wrap(true);
+        l.set_max_width_chars(60);
+        l.add_css_class("caption");
+        l.set_margin_top(6);
+        list.append(&l);
+    }
     d.set_extra_child(Some(&list));
     d.add_response("cancel", "Cancel");
     d.add_response("go", plan.action.verb());
@@ -1698,7 +1738,26 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
     let app2 = app.clone();
     let ui2 = ui.clone();
     d.connect_response(None, move |_, resp| {
-        if resp == "go" {
+        if resp != "go" {
+            return;
+        }
+        if plan.action == Action::Delete {
+            // Stage first (an atomic move to a hidden folder), delete for good after 15 seconds.
+            let staged = {
+                let s = app2.state.borrow();
+                let Some(r) = &s.result else { return };
+                build_plan(r, &s.sel, Action::MoveTo(deduper_core::paths::staging_dir()), false)
+            };
+            match staged {
+                Ok(mut p) if p.ops.len() == plan.ops.len() => {
+                    // Keep only the files the delete plan approved.
+                    let ok: HashSet<usize> = plan.ops.iter().map(|o| o.file).collect();
+                    p.ops.retain(|o| ok.contains(&o.file));
+                    run_plan_inner(&app2, &ui2, p, true);
+                }
+                _ => run_plan(&app2, &ui2, plan.clone()),
+            }
+        } else {
             run_plan(&app2, &ui2, plan.clone());
         }
     });
@@ -1706,6 +1765,12 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
 }
 
 fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
+    run_plan_inner(app, ui, plan, false)
+}
+
+/// `staged_delete`: the plan moves files to the staging folder; they are deleted for good when the
+/// toast closes without Undo.
+fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
     ui.fix_btn.set_sensitive(false);
     ui.summary.set_text("Working…");
     let (tx, rx) = async_channel::bounded::<Result<exec::ExecReport, String>>(1);
@@ -1714,10 +1779,14 @@ fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
     std::thread::spawn(move || {
         let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| {
             let cancel = AtomicBool::new(false);
-            exec::execute(&plan2, &mut j, &cancel, &|d, t| {
+            let rep = exec::execute(&plan2, &mut j, &cancel, &|d, t| {
                 let _ = ptx.try_send((d, t));
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+            if staged_delete {
+                j.mark_staged(rep.batch_id).map_err(|e| e.to_string())?;
+            }
+            Ok(rep)
         });
         let _ = tx.send_blocking(r);
     });
@@ -1779,15 +1848,33 @@ fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
                 ui.rebuild(&app);
                 clear_preview(&ui);
                 let verb = match plan.action {
+                    _ if staged_delete => "Deleted",
                     Action::MoveTo(_) => "Moved",
                     Action::Trash => "Moved to Trash",
                     Action::Delete => "Deleted",
                     Action::Hardlink | Action::Symlink => "Linked",
+                    Action::Reflink => "Cloned",
                 };
                 let msg = format!("{} {} files · {} freed", verb, rep.done, fmt_size(rep.bytes));
                 let toast = adw::Toast::new(&msg);
-                toast.set_timeout(30);
-                if plan.action != Action::Delete && rep.done > 0 {
+                toast.set_timeout(if staged_delete { 15 } else { 30 });
+                if staged_delete {
+                    // Closing the toast any way but Undo makes the delete final.
+                    let batch = rep.batch_id;
+                    let undone = Rc::new(std::cell::Cell::new(false));
+                    let (app2, ui2, u2) = (app.clone(), ui.clone(), undone.clone());
+                    toast.set_button_label(Some("Undo"));
+                    toast.connect_button_clicked(move |_| {
+                        u2.set(true);
+                        undo_batch(&app2, &ui2, batch);
+                    });
+                    let app3 = app.clone();
+                    toast.connect_dismissed(move |_| {
+                        if !undone.get() {
+                            finish_staged(&app3, batch);
+                        }
+                    });
+                } else if plan.action != Action::Delete && rep.done > 0 {
                     toast.set_button_label(Some("Undo"));
                     let app2 = app.clone();
                     let ui2 = ui.clone();
@@ -1808,6 +1895,34 @@ fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
             }
         }
     });
+}
+
+/// Make a staged delete final (also used at startup for deletes left staged by a closed app).
+pub fn finish_staged(app: &Rc<App>, batch: i64) {
+    let (tx, rx) = async_channel::bounded::<Result<(usize, u64, Vec<(PathBuf, String)>), String>>(1);
+    std::thread::spawn(move || {
+        let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| j.finish_staged(batch).map_err(|e| e.to_string()));
+        let _ = tx.send_blocking(r);
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Ok((_, _, kept))) if !kept.is_empty() => app.toast(&format!("{} files were not deleted because the kept copy changed; they are in {}.", kept.len(), home_relative(&deduper_core::paths::staging_dir()))),
+            Ok(Err(e)) => app.toast(&format!("Could not finish the delete: {}", e)),
+            _ => {}
+        }
+        if let Some(f) = app.hooks.history_refresh.get() {
+            f();
+        }
+    });
+}
+
+/// Finish deletes that were still in their undo window when the app last closed.
+pub fn finish_pending_deletes(app: &Rc<App>) {
+    let ids = Journal::open_default().map(|j| j.staged_batches()).unwrap_or_default();
+    for id in ids {
+        finish_staged(app, id);
+    }
 }
 
 fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
@@ -1884,11 +1999,13 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
             }
             for b in batches {
                 let verb = match b.action.as_str() {
+                    _ if b.state == "staged" => "Deleting permanently",
                     "move" => "Moved",
                     "trash" => "Moved to Trash",
                     "delete" => "Deleted permanently",
                     "hardlink" => "Replaced with hardlinks",
                     "symlink" => "Replaced with symlinks",
+                    "reflink" => "Replaced with copy-on-write clones",
                     x => x,
                 };
                 let title = format!("{} {} files · {}", verb, b.ops_done, fmt_size(b.bytes as u64));
