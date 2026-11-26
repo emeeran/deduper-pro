@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct Journal {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -188,7 +188,7 @@ impl Journal {
 /// Find (or create) the freedesktop trash for a path: home trash on the same filesystem,
 /// otherwise `$topdir/.Trash-$uid` on the file's own volume.
 pub fn trash_dir_for(src: &Path) -> std::io::Result<PathBuf> {
-    let dev = fs::metadata(src)?.dev();
+    let dev = fs::symlink_metadata(src)?.dev();
     let home_trash = crate::paths::data_home().map(|d| d.join("Trash"));
     if let Some(ht) = &home_trash {
         let _ = fs::create_dir_all(ht.join("files"));

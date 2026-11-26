@@ -112,9 +112,37 @@ impl Cache {
                     let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, ALGO_VERSION, v, now]);
                 }
             }
-            // Prune rows not refreshed for 30 days.
-            let _ = tx.execute("DELETE FROM fp WHERE seen < ?1", params![now - 30 * 86400]);
+            // Prune rows not refreshed for 30 days, and old algorithm versions.
+            let _ = tx.execute("DELETE FROM fp WHERE seen < ?1 OR ver != ?2", params![now - 30 * 86400, ALGO_VERSION]);
             let _ = tx.commit();
         };
+        // Size cap: past the limit, drop the least recently seen half.
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM fp", [], |r| r.get(0)).unwrap_or(0);
+        if rows > MAX_ROWS {
+            let _ = conn.execute("DELETE FROM fp WHERE rowid IN (SELECT rowid FROM fp ORDER BY seen ASC LIMIT ?1)", params![rows / 2]);
+            let _ = conn.execute_batch("VACUUM");
+        }
     }
+}
+
+/// Rows kept before the cache trims itself (about 1.5 million files' worth, a few hundred MB).
+pub const MAX_ROWS: i64 = 3_000_000;
+
+/// (rows, bytes on disk) of the fingerprint cache.
+pub fn stats(path: &Path) -> (i64, u64) {
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+        + std::fs::metadata(path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
+    let rows = rusqlite::Connection::open(path).and_then(|c| c.query_row("SELECT COUNT(*) FROM fp", [], |r| r.get(0))).unwrap_or(0);
+    (rows, bytes)
+}
+
+/// Delete every cached fingerprint and shrink the file.
+pub fn clear(path: &Path) -> anyhow::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let c = rusqlite::Connection::open(path)?;
+    c.execute("DELETE FROM fp", [])?;
+    c.execute_batch("VACUUM")?;
+    Ok(())
 }

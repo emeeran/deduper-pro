@@ -20,6 +20,16 @@ USAGE:
   deduper empty-old [--days N] [--execute]
                                           Permanently delete moved duplicates older than N days
                                           (default 30) from dupes-found; dry run unless --execute
+  deduper tidy <PATH>... [--execute]      Find empty folders, empty files and broken links;
+                                          with --execute move them to the Trash (undoable)
+  deduper restore <BATCH_FOLDER> [--execute]
+                                          Put files back using a batch's MANIFEST.jsonl (works
+                                          even without the journal)
+  deduper cache [stats|clear]             Fingerprint cache size, or empty it
+  deduper scheduled-check                 Scan the app's saved folders and notify when there is
+                                          new duplicate space (used by the weekly timer)
+  deduper completions <bash|zsh|fish>     Print a shell completion script
+  deduper --version
 
 SCAN OPTIONS:
   --ref <PATH>         Protected folder: matched against, never changed (repeatable)
@@ -30,6 +40,7 @@ SCAN OPTIONS:
   --no-cache           Do not read or write the fingerprint cache
   --threads <N>        Worker threads (default: all cores)
   --json <FILE|->      Save the full report as JSON
+  --format <F>         Output: text (default), csv (one row per file in a group), json
   --quiet              Only print the summary line
 
 ACTION OPTIONS:
@@ -41,8 +52,46 @@ ACTION OPTIONS:
   --keep <RULE>        Extra keeper rule first: oldest|newest|shortest|largest|quality
   --execute            Actually change files (otherwise a dry run)
 
+CONFIG: ~/.config/deduper/config.toml sets defaults, for example
+  mode = 'exact,photos'   min_size = 4096   exclude = ['*.tmp', 'Steam']
+  ref = ['~/Pictures/Library']   action = 'move'   to = '~/dupes-found'   keep = 'oldest'
+Command-line options win over the file.
+
 EXIT CODES: 0 no duplicates, 1 duplicates found, 2 error, 3 partial (some files skipped)
 ";
+
+/// Defaults from ~/.config/deduper/config.toml.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct Config {
+    mode: Option<String>,
+    min_size: Option<u64>,
+    exclude: Vec<String>,
+    #[serde(rename = "ref")]
+    refs: Vec<String>,
+    hidden: Option<bool>,
+    threads: Option<usize>,
+    action: Option<String>,
+    to: Option<String>,
+    keep: Option<String>,
+    similar: Option<bool>,
+}
+
+fn expand(p: &str) -> String {
+    match (p.strip_prefix("~/"), deduper_core::paths::home()) {
+        (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
+        _ => p.to_string(),
+    }
+}
+
+fn load_config() -> Result<Config, String> {
+    let Some(dir) = deduper_core::paths::config_dir() else { return Ok(Config::default()) };
+    let path = dir.join("config.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {}", path.display(), e)),
+        Err(_) => Ok(Config::default()),
+    }
+}
 
 struct Args {
     cmd: String,
@@ -65,15 +114,19 @@ struct Args {
     execute: bool,
     last: bool,
     days: Option<i64>,
+    format: Option<String>,
 }
 
 fn parse() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let cmd = it.next().ok_or_else(|| HELP.to_string())?;
+    if cmd == "-V" || cmd == "--version" {
+        return Err(format!("deduper {}", env!("CARGO_PKG_VERSION")));
+    }
     let mut a = Args {
         cmd, paths: vec![], refs: vec![], modes: None, min_size: None, excludes: vec![], hidden: false, no_cache: false,
         threads: None, json: None, quiet: false, action: None, to: None, similar: false, prefer: vec![], avoid: vec![],
-        keep: None, execute: false, last: false, days: None,
+        keep: None, execute: false, last: false, days: None, format: None,
     };
     while let Some(x) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{} needs a value", name));
@@ -96,9 +149,39 @@ fn parse() -> Result<Args, String> {
             "--execute" => a.execute = true,
             "--last" => a.last = true,
             "--days" => a.days = Some(val("--days")?.parse().map_err(|_| "bad --days")?),
+            "--format" => a.format = Some(val("--format")?),
+            "-V" | "--version" => return Err(format!("deduper {}", env!("CARGO_PKG_VERSION"))),
             "-h" | "--help" => return Err(HELP.into()),
             s if s.starts_with("--") => return Err(format!("unknown option {}\n\n{}", s, HELP)),
             _ => a.paths.push(x),
+        }
+    }
+    // Fill gaps from the config file (command-line options win).
+    if matches!(a.cmd.as_str(), "scan" | "apply" | "tidy") {
+        let c = load_config()?;
+        if a.modes.is_none() {
+            a.modes = c.mode;
+        }
+        if a.min_size.is_none() {
+            a.min_size = c.min_size;
+        }
+        a.excludes.extend(c.exclude.iter().map(|e| expand(e)));
+        if a.refs.is_empty() {
+            a.refs = c.refs.iter().map(|r| expand(r)).collect();
+        }
+        a.hidden |= c.hidden.unwrap_or(false);
+        if a.threads.is_none() {
+            a.threads = c.threads;
+        }
+        if a.to.is_none() {
+            a.to = c.to.map(|t| expand(&t));
+        }
+        if a.keep.is_none() {
+            a.keep = c.keep;
+        }
+        a.similar |= c.similar.unwrap_or(false);
+        if a.action.is_none() && a.execute {
+            a.action = c.action;
         }
     }
     Ok(a)
@@ -186,6 +269,196 @@ fn print_groups(r: &ScanResult, quiet: bool) {
     );
 }
 
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn print_csv(r: &ScanResult) {
+    println!("group,kind,score,detector,path,size,mtime_ns,protected,width,height,duration_s,bitrate_kbps");
+    for (gi, g) in r.groups.iter().enumerate() {
+        for &m in &g.members {
+            let f = &r.files[m];
+            println!(
+                "{},{},{},{},{},{},{},{},{},{},{},{}",
+                gi + 1,
+                match g.kind { MatchKind::Exact => "identical", MatchKind::Similar => "similar" },
+                g.score,
+                g.detector,
+                csv_field(&f.path.to_string_lossy()),
+                f.size,
+                f.mtime_ns,
+                f.reference,
+                f.media.width.map(|v| v.to_string()).unwrap_or_default(),
+                f.media.height.map(|v| v.to_string()).unwrap_or_default(),
+                f.media.duration_s.map(|v| format!("{:.1}", v)).unwrap_or_default(),
+                f.media.bitrate_kbps.map(|v| v.to_string()).unwrap_or_default(),
+            );
+        }
+    }
+}
+
+const BASH_COMPLETION: &str = r#"_deduper() {
+    local cur prev cmds opts
+    cur="${COMP_WORDS[COMP_CWORD]}"; prev="${COMP_WORDS[COMP_CWORD-1]}"
+    cmds="scan apply undo history empty-old tidy restore cache scheduled-check completions help"
+    opts="--ref --mode --min-size --exclude --hidden --no-cache --threads --json --format --quiet --action --to --similar --prefer --avoid --keep --execute --last --days --version --help"
+    case "$prev" in
+        --mode) COMPREPLY=($(compgen -W "exact photos music videos docs names all" -- "$cur")); return;;
+        --action) COMPREPLY=($(compgen -W "move trash delete hardlink symlink reflink" -- "$cur")); return;;
+        --keep) COMPREPLY=($(compgen -W "oldest newest shortest largest quality" -- "$cur")); return;;
+        --format) COMPREPLY=($(compgen -W "text csv json" -- "$cur")); return;;
+        cache) COMPREPLY=($(compgen -W "stats clear" -- "$cur")); return;;
+        completions) COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")); return;;
+        --ref|--to|--prefer|--avoid|--json) COMPREPLY=($(compgen -d -- "$cur")); return;;
+    esac
+    if [ "$COMP_CWORD" -eq 1 ]; then COMPREPLY=($(compgen -W "$cmds" -- "$cur")); return; fi
+    if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "$opts" -- "$cur")); else COMPREPLY=($(compgen -d -- "$cur")); fi
+}
+complete -F _deduper deduper
+"#;
+
+const ZSH_COMPLETION: &str = r#"#compdef deduper
+_deduper() {
+  local -a cmds
+  cmds=(scan apply undo history empty-old tidy restore cache scheduled-check completions help)
+  _arguments -C \
+    '1:command:($cmds)' \
+    '--ref[protected folder]:folder:_files -/' \
+    '--mode[scan modes]:mode:(exact photos music videos docs names all)' \
+    '--min-size[ignore smaller files]:bytes:' \
+    '--exclude[skip paths]:glob:' \
+    '--hidden[include hidden files]' \
+    '--no-cache[do not use the cache]' \
+    '--threads[worker threads]:n:' \
+    '--json[save report]:file:_files' \
+    '--format[output format]:format:(text csv json)' \
+    '--quiet[summary only]' \
+    '--action[action]:action:(move trash delete hardlink symlink reflink)' \
+    '--to[destination]:folder:_files -/' \
+    '--similar[act on similar groups]' \
+    '--prefer[keep files under]:folder:_files -/' \
+    '--avoid[avoid keeping files under]:folder:_files -/' \
+    '--keep[keeper rule]:rule:(oldest newest shortest largest quality)' \
+    '--execute[change files]' \
+    '--days[age in days]:days:' \
+    '*:folder:_files -/'
+}
+_deduper "$@"
+"#;
+
+const FISH_COMPLETION: &str = r#"complete -c deduper -f
+complete -c deduper -n __fish_use_subcommand -a "scan apply undo history empty-old tidy restore cache scheduled-check completions help"
+complete -c deduper -l ref -r -a "(__fish_complete_directories)" -d "Protected folder"
+complete -c deduper -l mode -x -a "exact photos music videos docs names all" -d "Scan modes"
+complete -c deduper -l min-size -x -d "Ignore smaller files"
+complete -c deduper -l exclude -x -d "Skip matching paths"
+complete -c deduper -l hidden -d "Include hidden files"
+complete -c deduper -l no-cache -d "Do not use the cache"
+complete -c deduper -l threads -x -d "Worker threads"
+complete -c deduper -l json -r -d "Save the report as JSON"
+complete -c deduper -l format -x -a "text csv json" -d "Output format"
+complete -c deduper -l quiet -d "Summary only"
+complete -c deduper -l action -x -a "move trash delete hardlink symlink reflink" -d "What to do"
+complete -c deduper -l to -r -a "(__fish_complete_directories)" -d "Destination for move"
+complete -c deduper -l similar -d "Also act on similar groups"
+complete -c deduper -l prefer -r -a "(__fish_complete_directories)" -d "Prefer keeping files here"
+complete -c deduper -l avoid -r -a "(__fish_complete_directories)" -d "Avoid keeping files here"
+complete -c deduper -l keep -x -a "oldest newest shortest largest quality" -d "Keeper rule"
+complete -c deduper -l execute -d "Actually change files"
+complete -c deduper -l days -x -d "Age in days"
+complete -c deduper -n "__fish_seen_subcommand_from cache" -a "stats clear"
+complete -c deduper -n "__fish_seen_subcommand_from completions" -a "bash zsh fish"
+complete -c deduper -n "__fish_seen_subcommand_from scan tidy" -a "(__fish_complete_directories)"
+"#;
+
+/// Scan the folders saved by the desktop app; notify when reclaimable space grew since last time.
+fn scheduled_check() -> Result<i32, String> {
+    let cfg = deduper_core::paths::config_dir().ok_or("no config dir")?.join("settings.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).map_err(|_| "the desktop app has no saved folders yet")?).map_err(|e| e.to_string())?;
+    let mut opts = ScanOptions::default();
+    for r in v["roots"].as_array().cloned().unwrap_or_default() {
+        if let (Some(p), Some(prot)) = (r[0].as_str(), r[1].as_bool()) {
+            opts.roots.push(Root { path: p.into(), reference: prot });
+        }
+    }
+    if opts.roots.is_empty() {
+        return Err("no folders saved in the desktop app".into());
+    }
+    for e in v["excludes"].as_array().cloned().unwrap_or_default() {
+        if let Some(e) = e.as_str() {
+            opts.excludes.push(e.to_string());
+        }
+    }
+    if let Some(m) = v["min_size"].as_u64() {
+        opts.min_size = m.max(1);
+    }
+    opts.low_priority = true;
+    let cancel = AtomicBool::new(false);
+    let r = engine::scan(&opts, &cancel, &|_| {});
+    let now = r.reclaimable();
+    let state = deduper_core::paths::data_home().ok_or("no data dir")?.join("deduper").join("last-check.json");
+    let before = std::fs::read_to_string(&state).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["reclaimable"].as_u64()).unwrap_or(0);
+    let _ = std::fs::create_dir_all(state.parent().unwrap());
+    let _ = std::fs::write(&state, serde_json::json!({ "reclaimable": now, "groups": r.groups.len() }).to_string());
+    println!("{} groups · {} reclaimable (last check: {})", r.groups.len(), fmt_size(now), fmt_size(before));
+    if now > before + 50 * 1024 * 1024 {
+        if let Some(ns) = deduper_core::similar::tools::notify_send() {
+            let _ = std::process::Command::new(ns)
+                .args(["--app-name=Deduper", "--icon=dev.deduper.Deduper", "Duplicates are piling up"])
+                .arg(format!("{} could be freed in your folders. Open Deduper to review.", fmt_size(now)))
+                .status();
+        }
+    }
+    Ok(0)
+}
+
+/// Move files back to where a batch's MANIFEST.jsonl says they came from.
+fn restore(dir: &str, execute: bool) -> Result<i32, String> {
+    let man = PathBuf::from(dir).join("MANIFEST.jsonl");
+    let text = std::fs::read_to_string(&man).map_err(|e| format!("{}: {}", man.display(), e))?;
+    let (mut ok, mut skipped) = (0, 0);
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let (Some(orig), Some(moved)) = (v["original"].as_str(), v["moved_to"].as_str()) else { continue };
+        let (orig, moved) = (PathBuf::from(orig), PathBuf::from(moved));
+        if !moved.exists() {
+            eprintln!("  skip {}: no longer in dupes-found", orig.display());
+            skipped += 1;
+            continue;
+        }
+        if orig.symlink_metadata().is_ok() {
+            eprintln!("  skip {}: something already exists there", orig.display());
+            skipped += 1;
+            continue;
+        }
+        if !execute {
+            println!("  {} -> {}", moved.display(), orig.display());
+            ok += 1;
+            continue;
+        }
+        if let Some(p) = orig.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        match exec::move_file(&moved, &orig) {
+            Ok(()) => ok += 1,
+            Err(e) => {
+                eprintln!("  failed {}: {}", orig.display(), e);
+                skipped += 1;
+            }
+        }
+    }
+    if execute {
+        println!("Restored {} files ({} skipped).", ok, skipped);
+    } else {
+        println!("\nDRY RUN: would restore {} files ({} skipped). Add --execute to restore.", ok, skipped);
+    }
+    Ok(if skipped > 0 { 3 } else { 0 })
+}
+
 fn act(r: &ScanResult, a: &Args, action: Action) -> Result<i32, String> {
     let rules = rules_from(a)?;
     let sel = auto_select(r, &rules, a.similar);
@@ -270,7 +543,7 @@ fn run() -> Result<i32, String> {
             }
             let action = action_from(&a)?;
             let cancel = Arc::new(AtomicBool::new(false));
-            let quiet = a.quiet;
+            let quiet = a.quiet || a.format.is_some();
             let r = engine::scan(&opts, &cancel, &move |p| {
                 if !quiet && p.stage != deduper_core::Stage::Done {
                     eprint!("\r\x1b[K{} {} / {}", p.stage.label(), p.done, p.total);
@@ -287,7 +560,11 @@ fn run() -> Result<i32, String> {
                     std::fs::write(j, s).map_err(|e| e.to_string())?;
                 }
             }
-            if a.json.as_deref() != Some("-") {
+            if a.format.as_deref() == Some("json") && a.json.is_none() {
+                println!("{}", serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?);
+            } else if a.format.as_deref() == Some("csv") {
+                print_csv(&r);
+            } else if a.json.as_deref() != Some("-") {
                 print_groups(&r, a.quiet);
                 if !a.quiet {
                     if let Ok(j) = Journal::open_default() {
@@ -353,6 +630,68 @@ fn run() -> Result<i32, String> {
                 println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, b.created, b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dirs.join(", "));
             }
             stale_hint(&j);
+            Ok(0)
+        }
+        "tidy" => {
+            if a.paths.is_empty() {
+                return Err("tidy needs at least one PATH".into());
+            }
+            let mut opts = ScanOptions::default();
+            opts.roots = a.paths.iter().map(|p| Root { path: abs(p).into(), reference: false }).collect();
+            opts.excludes.extend(a.excludes.iter().cloned());
+            opts.include_hidden = a.hidden;
+            let items = deduper_core::tidy::find(&opts);
+            for it in &items {
+                match &it.target {
+                    Some(t) => println!("  {:<13} {} -> {}", it.kind.label(), it.path.display(), t.display()),
+                    None => println!("  {:<13} {}", it.kind.label(), it.path.display()),
+                }
+            }
+            if items.is_empty() {
+                println!("Nothing to tidy.");
+                return Ok(0);
+            }
+            if !a.execute {
+                println!("\nDRY RUN: {} items would move to the Trash. Add --execute to do it.", items.len());
+                return Ok(1);
+            }
+            let mut j = Journal::open_default().map_err(|e| e.to_string())?;
+            let rep = deduper_core::tidy::trash(&items, &mut j).map_err(|e| e.to_string())?;
+            println!("Moved {} items to the Trash (batch {}). Undo with: deduper undo {}", rep.done, rep.batch_id, rep.batch_id);
+            for (p, why) in rep.skipped.iter().chain(rep.failed.iter()) {
+                eprintln!("  not moved {}: {}", p.display(), why);
+            }
+            Ok(if rep.skipped.is_empty() && rep.failed.is_empty() { 0 } else { 3 })
+        }
+        "restore" => restore(a.paths.first().ok_or("restore needs a batch folder (the one holding MANIFEST.jsonl)")?, a.execute),
+        "cache" => {
+            let path = deduper_core::paths::cache_db().ok_or("no cache dir")?;
+            match a.paths.first().map(|s| s.as_str()).unwrap_or("stats") {
+                "stats" => {
+                    let (rows, bytes) = deduper_core::cache::stats(&path);
+                    println!("{} fingerprints · {} · {}", rows, fmt_size(bytes), path.display());
+                    Ok(0)
+                }
+                "clear" => {
+                    deduper_core::cache::clear(&path).map_err(|e| e.to_string())?;
+                    println!("Fingerprint cache emptied. The next scan reads files again.");
+                    Ok(0)
+                }
+                o => Err(format!("unknown cache command {} (stats or clear)", o)),
+            }
+        }
+        "scheduled-check" => scheduled_check(),
+        "completions" => {
+            match a.paths.first().map(|s| s.as_str()) {
+                Some("bash") => print!("{}", BASH_COMPLETION),
+                Some("zsh") => print!("{}", ZSH_COMPLETION),
+                Some("fish") => print!("{}", FISH_COMPLETION),
+                _ => return Err("completions needs bash, zsh or fish".into()),
+            }
+            Ok(0)
+        }
+        "-V" | "--version" | "version" => {
+            println!("deduper {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
         "-h" | "--help" | "help" => {
