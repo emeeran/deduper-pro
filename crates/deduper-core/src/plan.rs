@@ -1,0 +1,168 @@
+//! Turn a selection into a validated action plan. The safety invariants live here.
+use crate::model::{fmt_size, MatchKind, ScanResult};
+use crate::rules::Selection;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// Move to `<dir>/<batch>/<original path>`.
+    MoveTo(PathBuf),
+    /// freedesktop.org Trash.
+    Trash,
+    /// Permanent delete (byte-verified against the keeper).
+    Delete,
+    /// Replace with a hardlink to the keeper (exact groups only).
+    Hardlink,
+    /// Replace with a symlink to the keeper (exact groups only).
+    Symlink,
+}
+
+impl Action {
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Action::MoveTo(_) => "Move",
+            Action::Trash => "Move to Trash",
+            Action::Delete => "Permanently delete",
+            Action::Hardlink => "Replace with hardlinks",
+            Action::Symlink => "Replace with symlinks",
+        }
+    }
+    pub fn key(&self) -> &'static str {
+        match self {
+            Action::MoveTo(_) => "move",
+            Action::Trash => "trash",
+            Action::Delete => "delete",
+            Action::Hardlink => "hardlink",
+            Action::Symlink => "symlink",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanOp {
+    pub file: usize,
+    pub group: usize,
+    pub src: PathBuf,
+    pub keeper: PathBuf,
+    pub exact: bool,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub ino: u64,
+    pub mode: u32,
+    /// Destination for moves (other actions compute theirs at run time).
+    pub dst: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub action: Action,
+    pub batch: String,
+    pub ops: Vec<PlanOp>,
+    pub bytes: u64,
+    pub warnings: Vec<String>,
+}
+
+impl Plan {
+    pub fn summary(&self) -> String {
+        format!("{} {} files ({})", self.action.verb(), self.ops.len(), fmt_size(self.bytes))
+    }
+}
+
+/// System locations Deduper refuses to touch unless explicitly allowed.
+pub const PROTECTED: &[&str] = &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
+
+pub fn is_protected(p: &Path) -> bool {
+    PROTECTED.iter().any(|s| p.starts_with(s))
+}
+
+pub fn batch_name() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&secs, &mut tm) };
+    format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+/// Destination for a moved file: the original absolute path re-rooted under the batch folder,
+/// so names never collide and the layout is obvious when restoring by hand.
+pub fn move_destination(dir: &Path, batch: &str, src: &Path) -> PathBuf {
+    let rel = src.strip_prefix("/").unwrap_or(src);
+    dir.join(batch).join(rel)
+}
+
+pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system: bool) -> Result<Plan, String> {
+    let batch = batch_name();
+    let mut ops = Vec::new();
+    let mut warnings = Vec::new();
+    for (gi, g) in r.groups.iter().enumerate() {
+        let marked: Vec<usize> = g.members.iter().copied().filter(|&m| sel.marked[m]).collect();
+        if marked.is_empty() {
+            continue;
+        }
+        // Invariant 1: every group keeps at least one file.
+        if marked.len() == g.members.len() {
+            return Err(format!("Group {} would lose every copy ({}); unmark at least one file.", gi + 1, r.files[g.members[0]].path.display()));
+        }
+        let keeper = sel.keeper[gi];
+        if sel.marked[keeper] {
+            return Err(format!("The keeper of group {} is marked: {}", gi + 1, r.files[keeper].path.display()));
+        }
+        let exact = g.kind == MatchKind::Exact;
+        for m in marked {
+            let f = &r.files[m];
+            // Invariant 2: reference (protected) folders are never modified.
+            if f.reference {
+                return Err(format!("{} is in a protected folder and cannot be changed.", f.path.display()));
+            }
+            if !allow_system && is_protected(&f.path) {
+                return Err(format!("{} is in a system folder. Deduper does not change system files.", f.path.display()));
+            }
+            let kf = &r.files[keeper];
+            if f.dev == kf.dev && f.ino == kf.ino {
+                warnings.push(format!("Skipped {}: it is a hardlink of the keeper, removing it frees no space.", f.path.display()));
+                continue;
+            }
+            // Byte-identical checks only make sense for exact content.
+            let identical = exact || (g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] != 0
+                && g.exact_sets[g.members.iter().position(|&x| x == m).unwrap()] == g.exact_sets[g.members.iter().position(|&x| x == keeper).unwrap()]);
+            match &action {
+                Action::Delete | Action::Hardlink | Action::Symlink if !identical => {
+                    return Err(format!(
+                        "{} only looks similar to its keeper. Similar files can be moved to dupes-found or the Trash, not {}.",
+                        f.path.display(),
+                        match action { Action::Delete => "permanently deleted", _ => "replaced by links" }
+                    ));
+                }
+                Action::Hardlink if f.dev != kf.dev => {
+                    warnings.push(format!("Skipped {}: hardlinks cannot cross filesystems.", f.path.display()));
+                    continue;
+                }
+                _ => {}
+            }
+            let dst = match &action {
+                Action::MoveTo(dir) => Some(move_destination(dir, &batch, &f.path)),
+                _ => None,
+            };
+            ops.push(PlanOp {
+                file: m,
+                group: gi,
+                src: f.path.clone(),
+                keeper: kf.path.clone(),
+                exact: identical,
+                size: f.size,
+                mtime_ns: f.mtime_ns,
+                ino: f.ino,
+                mode: f.mode,
+                dst,
+            });
+        }
+    }
+    if let Action::MoveTo(dir) = &action {
+        if ops.iter().any(|o| dir.join(&batch).starts_with(&o.src)) {
+            return Err("The dupes-found folder cannot be inside a file being moved.".into());
+        }
+    }
+    let bytes = ops.iter().map(|o| o.size).sum();
+    Ok(Plan { action, batch, ops, bytes, warnings })
+}

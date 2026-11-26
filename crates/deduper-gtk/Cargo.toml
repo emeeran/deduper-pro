@@ -1,0 +1,16 @@
+[package]
+name = "deduper-gtk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "deduper-gtk"
+path = "src/main.rs"
+
+[dependencies]
+deduper-core = { path = "../deduper-core" }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+async-channel = "2"
+anyhow = "1"

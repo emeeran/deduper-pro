@@ -1,0 +1,184 @@
+//! Perceptual hashes and a BK-tree for Hamming-radius search.
+
+/// 64-bit DCT perceptual hash from a 32x32 grayscale image (row-major, 1024 bytes).
+pub fn phash_32(gray: &[u8]) -> u64 {
+    debug_assert_eq!(gray.len(), 1024);
+    const N: usize = 32;
+    // Separable 2D DCT-II, only the 8x8 low-frequency block is needed.
+    let mut cos = [[0f32; N]; 8];
+    for (u, row) in cos.iter_mut().enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            *c = (((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI) / (2.0 * N as f32)).cos();
+        }
+    }
+    let mut tmp = [[0f32; N]; 8]; // tmp[u][y]
+    for u in 0..8 {
+        for y in 0..N {
+            let mut s = 0f32;
+            for x in 0..N {
+                s += gray[y * N + x] as f32 * cos[u][x];
+            }
+            tmp[u][y] = s;
+        }
+    }
+    let mut coeffs = [0f32; 64];
+    for v in 0..8 {
+        for u in 0..8 {
+            let mut s = 0f32;
+            for y in 0..N {
+                s += tmp[u][y] * cos[v][y];
+            }
+            coeffs[v * 8 + u] = s;
+        }
+    }
+    // Median of the 63 AC coefficients (skip DC).
+    let mut ac: Vec<f32> = coeffs[1..].to_vec();
+    ac.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = ac[ac.len() / 2];
+    let mut h = 0u64;
+    for (i, c) in coeffs.iter().enumerate() {
+        if *c > median {
+            h |= 1 << i;
+        }
+    }
+    h
+}
+
+/// 64-bit difference hash from a 9x8 grayscale image.
+pub fn dhash_9x8(gray: &[u8]) -> u64 {
+    let mut h = 0u64;
+    let mut bit = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            if gray[y * 9 + x] < gray[y * 9 + x + 1] {
+                h |= 1 << bit;
+            }
+            bit += 1;
+        }
+    }
+    h
+}
+
+#[inline]
+pub fn hamming(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// BK-tree over 64-bit hashes, storing an item id per node.
+pub struct BkTree {
+    nodes: Vec<(u64, usize, Vec<(u32, usize)>)>,
+}
+
+impl BkTree {
+    pub fn new() -> Self {
+        BkTree { nodes: Vec::new() }
+    }
+
+    pub fn insert(&mut self, hash: u64, id: usize) {
+        if self.nodes.is_empty() {
+            self.nodes.push((hash, id, vec![]));
+            return;
+        }
+        let mut cur = 0;
+        loop {
+            let d = hamming(self.nodes[cur].0, hash);
+            match self.nodes[cur].2.iter().find(|(k, _)| *k == d) {
+                Some(&(_, child)) => cur = child,
+                None => {
+                    let idx = self.nodes.len();
+                    self.nodes.push((hash, id, vec![]));
+                    self.nodes[cur].2.push((d, idx));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// All ids within `radius` of `hash`.
+    pub fn query(&self, hash: u64, radius: u32, out: &mut Vec<usize>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop() {
+            let (h, id, ref children) = self.nodes[n];
+            let d = hamming(h, hash);
+            if d <= radius {
+                out.push(id);
+            }
+            for &(k, c) in children {
+                if k + radius >= d && k <= d + radius {
+                    stack.push(c);
+                }
+            }
+        }
+    }
+}
+
+impl Default for BkTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Union-find for clustering pairwise matches.
+pub struct Dsu {
+    parent: Vec<usize>,
+}
+
+impl Dsu {
+    pub fn new(n: usize) -> Self {
+        Dsu { parent: (0..n).collect() }
+    }
+    pub fn find(&mut self, x: usize) -> usize {
+        let mut r = x;
+        while self.parent[r] != r {
+            r = self.parent[r];
+        }
+        let mut c = x;
+        while self.parent[c] != r {
+            let n = self.parent[c];
+            self.parent[c] = r;
+            c = n;
+        }
+        r
+    }
+    pub fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.parent[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    pub fn clusters(&mut self) -> Vec<Vec<usize>> {
+        let mut m: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        for i in 0..self.parent.len() {
+            let r = self.find(i);
+            m.entry(r).or_default().push(i);
+        }
+        let mut v: Vec<Vec<usize>> = m.into_values().filter(|c| c.len() > 1).collect();
+        v.sort();
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bktree_finds_within_radius() {
+        let mut t = BkTree::new();
+        t.insert(0, 0);
+        t.insert(0b111, 1);
+        t.insert(u64::MAX, 2);
+        let mut out = vec![];
+        t.query(1, 2, &mut out);
+        out.sort();
+        assert_eq!(out, vec![0, 1]);
+    }
+    #[test]
+    fn phash_stable_on_brightness() {
+        let img: Vec<u8> = (0..1024).map(|i| ((i % 32) * 6 + (i / 32) * 2) as u8).collect();
+        let brighter: Vec<u8> = img.iter().map(|v| v.saturating_add(20)).collect();
+        assert!(hamming(phash_32(&img), phash_32(&brighter)) <= 2);
+    }
+}

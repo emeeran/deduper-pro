@@ -1,0 +1,15 @@
+//! Deduper core: scanning, exact and similar duplicate detection, keeper rules,
+//! validated action plans, and a journalled executor with undo.
+pub mod cache;
+pub mod category;
+pub mod engine;
+pub mod exact;
+pub mod exec;
+pub mod model;
+pub mod paths;
+pub mod plan;
+pub mod rules;
+pub mod scan;
+pub mod similar;
+
+pub use model::*;
