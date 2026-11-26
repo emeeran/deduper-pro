@@ -44,7 +44,10 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     add_btn.set_icon_name("folder-new-symbolic");
     let add_content = adw::ButtonContent::builder().icon_name("list-add-symbolic").label("Add Folder…").build();
     add_btn.set_child(Some(&add_content));
-    folders.set_header_suffix(Some(&add_btn));
+    let hdr = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    hdr.append(&profiles_button(app));
+    hdr.append(&add_btn);
+    folders.set_header_suffix(Some(&hdr));
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -179,8 +182,23 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     opts.add(&max_row);
     opts.add(&strict_row);
     opts.add(&hidden_row);
-    opts.add(&build_excludes(app));
+    let (exc_row, exc_refresh) = build_excludes(app);
+    opts.add(&exc_row);
     page.append(&opts);
+    {
+        let app = app.clone();
+        let (size_row, max_row, strict_row, hidden_row) = (size_row.clone(), max_row.clone(), strict_row.clone(), hidden_row.clone());
+        let _ = app.clone().hooks.options_changed.set(Box::new(move || {
+            let s = app.state.borrow();
+            let (a, b, c, d) = (MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1), MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0), s.strictness, s.include_hidden);
+            drop(s);
+            size_row.set_selected(a as u32);
+            max_row.set_selected(b as u32);
+            strict_row.set_selected(c);
+            hidden_row.set_active(d);
+            exc_refresh();
+        }));
+    }
 
     // Start.
     let start = gtk::Button::with_label("Start Scan");
@@ -212,7 +230,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
 }
 
 /// "Skip folders and patterns": user exclusions, shown as removable rows plus an entry to add more.
-fn build_excludes(app: &Rc<App>) -> adw::ExpanderRow {
+fn build_excludes(app: &Rc<App>) -> (adw::ExpanderRow, Rc<dyn Fn()>) {
     let exp = adw::ExpanderRow::builder().title("Skip folders and patterns").build();
     exp.add_prefix(&gtk::Image::from_icon_name("action-unavailable-symbolic"));
     let entry = adw::EntryRow::builder().title("Add a pattern, e.g. *.tmp or Steam").show_apply_button(true).build();
@@ -262,6 +280,7 @@ fn build_excludes(app: &Rc<App>) -> adw::ExpanderRow {
         })
     };
     *refresh.borrow_mut() = Some(f.clone());
+    let f_out = f.clone();
     exp.add_row(&entry);
     f();
     let add = {
@@ -303,7 +322,122 @@ fn build_excludes(app: &Rc<App>) -> adw::ExpanderRow {
             });
         });
     }
-    exp
+    (exp, f_out)
+}
+
+/// Profiles menu: load a saved setup, save the current one, or delete one.
+fn profiles_button(app: &Rc<App>) -> gtk::MenuButton {
+    let mb = gtk::MenuButton::new();
+    mb.set_child(Some(&adw::ButtonContent::builder().icon_name("bookmark-new-symbolic").label("Profiles").build()));
+    mb.add_css_class("flat");
+    mb.set_tooltip_text(Some("Saved setups: folders, scan type and options"));
+    let pop = gtk::Popover::new();
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    b.set_margin_top(6);
+    b.set_margin_bottom(6);
+    b.set_margin_start(6);
+    b.set_margin_end(6);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let name = gtk::Entry::new();
+    name.set_placeholder_text(Some("Name, e.g. Photo library"));
+    let save = gtk::Button::with_label("Save Current Setup");
+    save.add_css_class("suggested-action");
+    b.append(&list);
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    b.append(&name);
+    b.append(&save);
+    pop.set_child(Some(&b));
+    mb.set_popover(Some(&pop));
+    let fill: Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let f: Rc<dyn Fn()> = {
+        let app = app.clone();
+        let list = list.clone();
+        let pop = pop.clone();
+        let fill = fill.clone();
+        Rc::new(move || {
+            while let Some(c) = list.first_child() {
+                list.remove(&c);
+            }
+            let profiles = app.state.borrow().profiles.clone();
+            if profiles.is_empty() {
+                let l = gtk::Label::new(Some("No profiles yet. Set up folders and options, then save them here."));
+                l.set_wrap(true);
+                l.set_max_width_chars(28);
+                l.add_css_class("dim-label");
+                list.append(&l);
+            }
+            for (i, p) in profiles.iter().enumerate() {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                let load = gtk::Button::with_label(&p.name);
+                load.add_css_class("flat");
+                load.set_hexpand(true);
+                load.set_tooltip_text(Some(&format!("{} folders", p.roots.len())));
+                if let Some(l) = load.child().and_downcast::<gtk::Label>() {
+                    l.set_xalign(0.0);
+                }
+                {
+                    let app = app.clone();
+                    let p = p.clone();
+                    let pop = pop.clone();
+                    load.connect_clicked(move |_| {
+                        pop.popdown();
+                        let app = app.clone();
+                        let p = p.clone();
+                        glib::idle_add_local_once(move || {
+                            app.load_profile(&p);
+                            app.toast(&format!("Loaded profile “{}”", p.name));
+                        });
+                    });
+                }
+                let del = gtk::Button::from_icon_name("edit-delete-symbolic");
+                del.add_css_class("flat");
+                del.set_tooltip_text(Some("Delete this profile"));
+                del.update_property(&[gtk::accessible::Property::Label(&format!("Delete profile {}", p.name))]);
+                {
+                    let app = app.clone();
+                    let fill = fill.clone();
+                    del.connect_clicked(move |_| {
+                        app.state.borrow_mut().profiles.remove(i);
+                        app.save_settings();
+                        let fill = fill.clone();
+                        glib::idle_add_local_once(move || {
+                            if let Some(f) = fill.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    });
+                }
+                row.append(&load);
+                row.append(&del);
+                list.append(&row);
+            }
+        })
+    };
+    *fill.borrow_mut() = Some(f.clone());
+    f();
+    {
+        let app = app.clone();
+        let name = name.clone();
+        let f = f.clone();
+        save.connect_clicked(move |_| {
+            let n = name.text().trim().to_string();
+            if n.is_empty() {
+                name.grab_focus();
+                return;
+            }
+            let p = app.current_profile(&n);
+            {
+                let mut s = app.state.borrow_mut();
+                s.profiles.retain(|x| x.name != n);
+                s.profiles.push(p);
+            }
+            app.save_settings();
+            name.set_text("");
+            f();
+            app.toast(&format!("Saved profile “{}”", n));
+        });
+    }
+    mb
 }
 
 pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
@@ -340,13 +474,49 @@ pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
             app.cancel_scan();
         });
     }
-    for w in [step.upcast_ref::<gtk::Widget>(), spinner.upcast_ref(), title.upcast_ref(), stage.upcast_ref(), bar.upcast_ref(), detail.upcast_ref(), steps.upcast_ref(), cancel.upcast_ref()] {
+    let pause = gtk::Button::with_label("Pause");
+    pause.add_css_class("pill");
+    pause.set_tooltip_text(Some("Pause the scan and free the disk for other work"));
+    {
+        let spinner = spinner.clone();
+        let title = title.clone();
+        pause.connect_clicked(move |b| {
+            let now = !deduper_core::engine::is_paused();
+            deduper_core::engine::set_paused(now);
+            b.set_label(if now { "Resume" } else { "Pause" });
+            title.set_text(if now { "Paused" } else { "Scanning…" });
+            if now {
+                spinner.stop();
+            } else {
+                spinner.start();
+            }
+        });
+    }
+    {
+        // Cancelling a paused scan must let it run to the cancel check.
+        let pause = pause.clone();
+        cancel.connect_clicked(move |_| {
+            deduper_core::engine::set_paused(false);
+            pause.set_label("Pause");
+        });
+    }
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    buttons.set_halign(gtk::Align::Center);
+    buttons.append(&pause);
+    buttons.append(&cancel);
+    for w in [step.upcast_ref::<gtk::Widget>(), spinner.upcast_ref(), title.upcast_ref(), stage.upcast_ref(), bar.upcast_ref(), detail.upcast_ref(), steps.upcast_ref(), buttons.upcast_ref()] {
         b.append(w);
     }
     {
         let cancel = cancel.clone();
+        let pause = pause.clone();
+        let title = title.clone();
         let _ = app.hooks.progress.set(Box::new(move |p| {
             cancel.set_sensitive(true);
+            if p.done == 0 && p.stage == Stage::Walking && !deduper_core::engine::is_paused() {
+                pause.set_label("Pause");
+                title.set_text("Scanning…");
+            }
             stage.set_text(p.stage.label());
             match p.stage {
                 Stage::Walking => {

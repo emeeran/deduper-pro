@@ -1,0 +1,9 @@
+[Unit]
+Description=Deduper weekly duplicate check (read-only scan of your saved folders)
+Documentation=man:deduper(1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/deduper scheduled-check
+Nice=19
+IOSchedulingClass=idle

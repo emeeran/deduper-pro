@@ -4,7 +4,7 @@ use crate::util::{fmt_time_ns, fmt_time_s, home_relative, open, reveal};
 use adw::prelude::*;
 use deduper_core::exec::{self, Journal};
 use deduper_core::plan::{build_plan, Action, Plan};
-use deduper_core::rules::{auto_select, default_rules, set_keeper, Rule, Selection};
+use deduper_core::rules::{auto_select, set_keeper, Rule, Selection};
 use deduper_core::{fmt_size, Category, FileEntry, MatchKind, ScanResult};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
@@ -12,6 +12,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
+
+mod grid;
 
 #[derive(Clone, Copy, Debug)]
 enum Row {
@@ -38,6 +40,10 @@ struct Ui {
     selection: gtk::SingleSelection,
     similar_check: gtk::Switch,
     folder_banner: adw::Banner,
+    thumbs: Rc<grid::Thumbs>,
+    /// "list" or "grid".
+    view_stack: gtk::Stack,
+    cv: gtk::ColumnView,
     /// Undo snapshot of the last action: (batch id, result, selection).
     snapshot: RefCell<Option<(i64, Rc<ScanResult>, Selection)>>,
 }
@@ -295,6 +301,9 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         selection: selection.clone(),
         similar_check: similar_check.clone(),
         folder_banner: adw::Banner::new(""),
+        thumbs: grid::Thumbs::new(),
+        view_stack: gtk::Stack::new(),
+        cv: cv.clone(),
         snapshot: RefCell::new(None),
     });
 
@@ -317,7 +326,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         let ui2 = ui.clone();
         let pop = popover.clone();
         b.connect_clicked(move |_| {
-            let mut rules = default_rules();
+            let mut rules = app2.base_rules();
             if let Some(r) = &rule {
                 rules.insert(0, r.clone());
             }
@@ -343,7 +352,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             dlg.select_folder(Some(&app2.window), gio::Cancellable::NONE, move |res| {
                 if let Ok(f) = res {
                     if let Some(p) = f.path() {
-                        let mut rules = default_rules();
+                        let mut rules = app3.base_rules();
                         rules.insert(0, Rule::PreferPath(p.to_string_lossy().into_owned()));
                         apply_rules(&app3, &ui3, rules);
                     }
@@ -423,6 +432,22 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     tools.append(&none_btn);
     tools.append(&filter);
     tools.append(&search);
+    let list_t = gtk::ToggleButton::new();
+    list_t.set_icon_name("view-list-symbolic");
+    list_t.set_tooltip_text(Some("List view"));
+    list_t.update_property(&[gtk::accessible::Property::Label("List view")]);
+    list_t.set_active(true);
+    let grid_t = gtk::ToggleButton::new();
+    grid_t.set_icon_name("view-grid-symbolic");
+    grid_t.set_tooltip_text(Some("Thumbnail view"));
+    grid_t.update_property(&[gtk::accessible::Property::Label("Thumbnail view")]);
+    grid_t.set_group(Some(&list_t));
+    let views = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    views.add_css_class("linked");
+    views.append(&list_t);
+    views.append(&grid_t);
+    tools.append(&views);
+    tools.append(&export_button(app));
     outer.append(&tools);
 
     // Columns.
@@ -433,8 +458,32 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     add_text_column(app, &ui, &cv, "Details", false, 4);
 
     let scroll = gtk::ScrolledWindow::builder().child(&cv).vexpand(true).hexpand(true).build();
+    let files_only = gtk::FilterListModel::new(Some(store.clone()), Some(gtk::CustomFilter::new(|o| matches!(row_of(o), Some(Row::File(..))))));
+    let grid_sel = gtk::SingleSelection::new(Some(files_only));
+    grid_sel.set_autoselect(false);
+    let gv = grid::build(app, &ui, &grid_sel);
+    let gscroll = gtk::ScrolledWindow::builder().child(&gv).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    ui.view_stack.add_named(&scroll, Some("list"));
+    ui.view_stack.add_named(&gscroll, Some("grid"));
+    {
+        // A hidden GridView that still follows the model trips GTK assertions on every update, so
+        // the grid only gets the model while it is showing.
+        let vs = ui.view_stack.clone();
+        let gv2 = gv.clone();
+        let gs = grid_sel.clone();
+        grid_t.connect_toggled(move |t| {
+            let on = t.is_active();
+            gv2.set_model(if on { Some(&gs) } else { None });
+            vs.set_visible_child_name(if on { "grid" } else { "list" });
+        });
+    }
+    if std::env::var_os("DEDUPER_GRID").is_some() {
+        grid_t.set_active(true);
+    }
+    install_group_keys(&ui, cv.upcast_ref(), None);
+    install_group_keys(&ui, gv.upcast_ref(), Some(grid_sel.clone()));
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-    paned.set_start_child(Some(&scroll));
+    paned.set_start_child(Some(&ui.view_stack));
     paned.set_end_child(Some(&ui.preview.root));
     paned.set_resize_end_child(false);
     paned.set_shrink_end_child(false);
@@ -601,7 +650,8 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
                 Box::new(move || {
                     let typing = gtk::prelude::GtkWindowExt::focus(&app2.window).map(|w| w.is::<gtk::Text>()).unwrap_or(false);
                     if ok() && !typing {
-                        apply_rules(&app2, &ui2, default_rules());
+                        let rules = app2.base_rules();
+                        apply_rules(&app2, &ui2, rules);
                     }
                 }),
             );
@@ -634,11 +684,20 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     {
         let app2 = app.clone();
         let ui2 = ui.clone();
+        let _ = app.hooks.rules_changed.set(Box::new(move || {
+            let rules = app2.base_rules();
+            apply_rules(&app2, &ui2, rules);
+        }));
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
         let _ = app.hooks.results_ready.set(Box::new(move || {
             ui2.updating.set(true);
             let inc = app2.state.borrow().include_similar;
             ui2.similar_check.set_active(inc);
             ui2.updating.set(false);
+            ui2.thumbs.clear();
             ui2.rebuild(&app2);
             clear_preview(&ui2);
             {
@@ -655,6 +714,110 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         }));
     }
     outer.upcast()
+}
+
+/// J / K (or N / P) jump to the next / previous group in the list or the grid.
+fn install_group_keys(ui: &Rc<Ui>, view: &gtk::Widget, grid: Option<gtk::SingleSelection>) {
+    let keys = gtk::EventControllerKey::new();
+    let ui = ui.clone();
+    let view2 = view.clone();
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        if mods.intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        let forward = match key {
+            gtk::gdk::Key::j | gtk::gdk::Key::n => true,
+            gtk::gdk::Key::k | gtk::gdk::Key::p => false,
+            _ => return glib::Propagation::Proceed,
+        };
+        jump_group(&ui, &view2, grid.as_ref(), forward);
+        glib::Propagation::Stop
+    });
+    view.add_controller(keys);
+}
+
+fn jump_group(ui: &Rc<Ui>, view: &gtk::Widget, grid: Option<&gtk::SingleSelection>, forward: bool) {
+    let sel = grid.cloned().unwrap_or_else(|| ui.selection.clone());
+    let n = sel.n_items();
+    if n == 0 {
+        return;
+    }
+    let row_at = |i: u32| sel.item(i).and_then(|o| row_of(&o));
+    let group_at = |i: u32| match row_at(i) {
+        Some(Row::File(g, _)) | Some(Row::Header(g, _)) => Some(g),
+        None => None,
+    };
+    let is_file = |i: u32| matches!(row_at(i), Some(Row::File(..)));
+    let cur = sel.selected();
+    let cur = if cur == gtk::INVALID_LIST_POSITION { None } else { Some(cur) };
+    let cur_g = cur.and_then(group_at);
+    let target = if forward {
+        let start = cur.map_or(0, |c| c + 1);
+        (start..n).find(|&i| (cur.is_none() || group_at(i) != cur_g) && is_file(i))
+    } else {
+        let start = cur.unwrap_or(0);
+        let prev_g = (0..start).rev().map(group_at).find(|g| *g != cur_g).flatten();
+        prev_g.and_then(|pg| (0..n).find(|&i| group_at(i) == Some(pg) && is_file(i)))
+    };
+    let Some(t) = target else { return };
+    let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+    if let Some(gv) = view.downcast_ref::<gtk::GridView>() {
+        gv.scroll_to(t, flags, None);
+    } else {
+        ui.cv.scroll_to(t, None::<&gtk::ColumnViewColumn>, flags, None);
+    }
+}
+
+/// Export menu: CSV (spreadsheets), HTML (a report to share) or JSON (the full scan, which
+/// `deduper apply` can act on).
+fn export_button(app: &Rc<App>) -> gtk::MenuButton {
+    let mb = gtk::MenuButton::new();
+    mb.set_icon_name("document-save-as-symbolic");
+    mb.set_tooltip_text(Some("Export the results"));
+    mb.update_property(&[gtk::accessible::Property::Label("Export")]);
+    let pop = gtk::Popover::new();
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    for (label, ext) in [("Export as CSV…", "csv"), ("Export as HTML report…", "html"), ("Export as JSON…", "json")] {
+        let btn = gtk::Button::with_label(label);
+        btn.add_css_class("flat");
+        if let Some(l) = btn.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        let app = app.clone();
+        let pop2 = pop.clone();
+        btn.connect_clicked(move |_| {
+            pop2.popdown();
+            if app.state.borrow().result.is_none() {
+                return;
+            }
+            let dlg = gtk::FileDialog::builder().title("Export results").modal(true).initial_name(format!("deduper-results.{}", ext)).build();
+            let app2 = app.clone();
+            dlg.save(Some(&app.window), gio::Cancellable::NONE, move |res| {
+                let Ok(f) = res else { return };
+                let Some(p) = f.path() else { return };
+                export_to(&app2, &p, ext);
+            });
+        });
+        b.append(&btn);
+    }
+    pop.set_child(Some(&b));
+    mb.set_popover(Some(&pop));
+    mb
+}
+
+pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
+    let s = app.state.borrow();
+    let Some(r) = s.result.clone() else { return };
+    let txt = match ext {
+        "csv" => deduper_core::report::to_csv(&r, Some(&s.sel)),
+        "html" => deduper_core::report::to_html(&r, Some(&s.sel)),
+        _ => serde_json::to_string_pretty(&*r).unwrap_or_default(),
+    };
+    drop(s);
+    match std::fs::write(p, txt) {
+        Ok(()) => app.toast(&format!("Exported to {}", home_relative(p))),
+        Err(e) => app.toast(&format!("Could not export: {}", e)),
+    }
 }
 
 fn apply_rules(app: &Rc<App>, ui: &Rc<Ui>, rules: Vec<Rule>) {

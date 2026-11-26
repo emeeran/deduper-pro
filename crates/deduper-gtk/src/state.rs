@@ -97,6 +97,26 @@ pub struct State {
     /// User exclusions (glob patterns or folders), on top of the built-in ones.
     pub excludes: Vec<String>,
     pub max_size: Option<u64>,
+    /// The user's keeper rules (Preferences); "Recommended" auto select uses these.
+    pub base_rules: Vec<Rule>,
+    pub profiles: Vec<Profile>,
+    /// Folders saved before the app was opened on other folders (from a file manager), so
+    /// that one-off folders do not replace the remembered setup.
+    pub saved_roots: Option<Vec<Root>>,
+}
+
+/// A named setup: folders, scan type and options.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub roots: Vec<(PathBuf, bool)>,
+    pub mode: usize,
+    pub min_size: u64,
+    pub max_size: Option<u64>,
+    pub strictness: u32,
+    pub include_hidden: bool,
+    pub excludes: Vec<String>,
 }
 
 /// What is remembered between launches (~/.config/deduper/settings.json).
@@ -115,6 +135,9 @@ pub struct Settings {
     pub excludes: Vec<String>,
     pub width: i32,
     pub height: i32,
+    pub rules: Option<Vec<Rule>>,
+    pub profiles: Vec<Profile>,
+    pub view_grid: bool,
 }
 
 pub fn settings_path() -> Option<PathBuf> {
@@ -134,6 +157,12 @@ pub struct Hooks {
     pub progress: OnceCell<Box<dyn Fn(&Progress)>>,
     pub results_ready: OnceCell<Box<dyn Fn()>>,
     pub history_refresh: OnceCell<Box<dyn Fn()>>,
+    /// Setup page re-reads sizes, strictness, hidden and exclusions from the state.
+    pub options_changed: OnceCell<Box<dyn Fn()>>,
+    /// Sidebar selects a scan type (and with it the mode).
+    pub select_mode: OnceCell<Box<dyn Fn(ScanMode)>>,
+    /// Results re-run auto select after the keeper rules changed.
+    pub rules_changed: OnceCell<Box<dyn Fn()>>,
 }
 
 pub struct App {
@@ -180,6 +209,9 @@ impl App {
                 search: String::new(),
                 excludes: Vec::new(),
                 max_size: None,
+                base_rules: default_rules(),
+                profiles: Vec::new(),
+                saved_roots: None,
             }),
             hooks: Hooks::default(),
         };
@@ -198,6 +230,11 @@ impl App {
                 s.dest = d;
             }
             s.excludes = st.excludes;
+            if let Some(r) = st.rules.filter(|r| !r.is_empty()) {
+                s.base_rules = r.clone();
+                s.rules = r;
+            }
+            s.profiles = st.profiles;
         }
         app
     }
@@ -206,8 +243,12 @@ impl App {
     pub fn save_settings(&self) {
         let Some(path) = settings_path() else { return };
         let s = self.state.borrow();
+        let roots = s.saved_roots.as_ref().unwrap_or(&s.roots);
         let st = Settings {
-            roots: s.roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
+            rules: (s.base_rules != default_rules()).then(|| s.base_rules.clone()),
+            profiles: s.profiles.clone(),
+            view_grid: false,
+            roots: roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
             mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
             min_size: s.min_size,
             max_size: s.max_size,
@@ -228,6 +269,63 @@ impl App {
                 let _ = std::fs::rename(&tmp, &path);
             }
         }
+    }
+
+    pub fn base_rules(&self) -> Vec<Rule> {
+        self.state.borrow().base_rules.clone()
+    }
+
+    /// Replace the folder list (opening from a file manager, or loading a profile).
+    pub fn set_roots(&self, roots: Vec<Root>, one_off: bool) {
+        {
+            let mut s = self.state.borrow_mut();
+            if one_off && s.saved_roots.is_none() {
+                s.saved_roots = Some(s.roots.clone());
+            }
+            if !one_off {
+                s.saved_roots = None;
+            }
+            s.roots = roots;
+        }
+        if let Some(f) = self.hooks.roots_changed.get() {
+            f();
+        }
+    }
+
+    pub fn current_profile(&self, name: &str) -> Profile {
+        let s = self.state.borrow();
+        Profile {
+            name: name.to_string(),
+            roots: s.roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
+            mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
+            min_size: s.min_size,
+            max_size: s.max_size,
+            strictness: s.strictness,
+            include_hidden: s.include_hidden,
+            excludes: s.excludes.clone(),
+        }
+    }
+
+    pub fn load_profile(&self, p: &Profile) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.min_size = p.min_size.max(1);
+            s.max_size = p.max_size;
+            s.strictness = p.strictness.min(2);
+            s.include_hidden = p.include_hidden;
+            s.excludes = p.excludes.clone();
+        }
+        self.set_roots(p.roots.iter().map(|(path, r)| Root { path: path.clone(), reference: *r }).collect(), false);
+        if let Some(f) = self.hooks.options_changed.get() {
+            f();
+        }
+        let m = ScanMode::ALL.get(p.mode).copied().unwrap_or(ScanMode::Exact);
+        if let Some(f) = self.hooks.select_mode.get() {
+            f(m);
+        } else {
+            self.set_mode(m);
+        }
+        self.save_settings();
     }
 
     pub fn toast(&self, msg: &str) {
@@ -285,14 +383,10 @@ impl App {
         }
     }
 
-    pub fn start_scan(self: &Rc<Self>) {
-        let opts = {
+    /// Scan options from the current setup (folders, sizes, exclusions, mode, strictness).
+    pub fn scan_options(&self) -> ScanOptions {
+        {
             let s = self.state.borrow();
-            if s.roots.is_empty() {
-                drop(s);
-                self.toast("Add at least one folder to scan.");
-                return;
-            }
             let mut o = ScanOptions::default();
             o.roots = s.roots.clone();
             o.min_size = s.min_size;
@@ -321,7 +415,15 @@ impl App {
             // Never scan the dupes-found folder itself.
             o.excludes.push(s.dest.to_string_lossy().into_owned());
             o
-        };
+        }
+    }
+
+    pub fn start_scan(self: &Rc<Self>) {
+        if self.state.borrow().roots.is_empty() {
+            self.toast("Add at least one folder to scan.");
+            return;
+        }
+        let opts = self.scan_options();
         self.save_settings();
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.borrow_mut().cancel = Some(cancel.clone());

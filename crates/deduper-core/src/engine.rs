@@ -256,9 +256,27 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
                 by_name.entry((f.category, key)).or_default().push(i);
             }
         }
+        // Which content groups (similar clusters and exact sets) each file is already in: a name
+        // group adds nothing when one content group already holds all of its files.
+        let mut owners: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (ci, (c, ..)) in similar.iter().enumerate() {
+            for &m in c {
+                owners.entry(m).or_default().insert(ci);
+            }
+        }
+        for (gi, g) in ex.groups.iter().enumerate() {
+            for &m in g {
+                owners.entry(m).or_default().insert(usize::MAX - gi);
+            }
+        }
+        let covered = |v: &[usize]| {
+            let mut it = v.iter().map(|m| owners.get(m).cloned().unwrap_or_default());
+            let first = it.next().unwrap_or_default();
+            it.fold(first, |acc, s| acc.intersection(&s).copied().collect()).len() > 0
+        };
         for v in by_name.into_values() {
             // Very common names ("image", "document") carry no signal.
-            if v.len() >= 2 && v.len() <= 25 {
+            if v.len() >= 2 && v.len() <= 25 && !covered(&v) {
                 let cat = files[v[0]].category;
                 similar.push((v, 60, cat, "name"));
             }
