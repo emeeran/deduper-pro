@@ -158,6 +158,15 @@ fn print_groups(r: &ScanResult, quiet: bool) {
         if r.groups.len() > 200 {
             println!("\n... and {} more groups (use --json for all)", r.groups.len() - 200);
         }
+        if !r.folders.is_empty() {
+            println!("\nDuplicate folders (same contents):");
+            for (i, g) in r.folders.iter().enumerate().take(50) {
+                println!("\nFolder group {} · {} files · {} each", i + 1, g.files, fmt_size(g.bytes));
+                for d in &g.dirs {
+                    println!("  {}/", d.display());
+                }
+            }
+        }
         for n in &r.notes {
             eprintln!("note: {}", n);
         }

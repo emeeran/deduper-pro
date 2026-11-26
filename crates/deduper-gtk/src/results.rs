@@ -37,6 +37,7 @@ struct Ui {
     preview: Preview,
     selection: gtk::SingleSelection,
     similar_check: gtk::Switch,
+    folder_banner: adw::Banner,
     /// Undo snapshot of the last action: (batch id, result, selection).
     snapshot: RefCell<Option<(i64, Rc<ScanResult>, Selection)>>,
 }
@@ -293,6 +294,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         preview,
         selection: selection.clone(),
         similar_check: similar_check.clone(),
+        folder_banner: adw::Banner::new(""),
         snapshot: RefCell::new(None),
     });
 
@@ -409,6 +411,14 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             ui2.rebuild(&app2);
         });
     }
+    ui.folder_banner.set_button_label(Some("Review Folders"));
+    ui.folder_banner.set_revealed(false);
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        ui.folder_banner.connect_button_clicked(move |_| open_folders(&app2, &ui2));
+    }
+    outer.append(&ui.folder_banner);
     tools.append(&auto_btn);
     tools.append(&none_btn);
     tools.append(&filter);
@@ -631,6 +641,12 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             ui2.updating.set(false);
             ui2.rebuild(&app2);
             clear_preview(&ui2);
+            {
+                let s = app2.state.borrow();
+                let fg = s.result.as_ref().map(|r| (r.folders.len(), r.folders.iter().map(|g| g.bytes * (g.dirs.len() as u64 - 1)).sum::<u64>())).unwrap_or((0, 0));
+                ui2.folder_banner.set_title(&format!("{} duplicate folder{} found: {} in whole copies of folders", fg.0, if fg.0 == 1 { "" } else { "s" }, fmt_size(fg.1)));
+                ui2.folder_banner.set_revealed(fg.0 > 0);
+            }
             // Notes (missing optional tools, cancelled scan) are shown once.
             let notes = app2.state.borrow().result.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
             for n in notes {
@@ -1136,6 +1152,106 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         row.set_subtitle_selectable(true);
         p.facts.append(&row);
     }
+}
+
+/// Mark every file under `remove_dirs` that has a twin elsewhere, making a copy in `keep_dir` the
+/// keeper of each affected group where one exists. Returns how many files were selected.
+fn select_folder_copies(app: &Rc<App>, keep_dir: &std::path::Path, remove_dirs: &[PathBuf]) -> usize {
+    let mut s = app.state.borrow_mut();
+    let Some(r) = s.result.clone() else { return 0 };
+    let mut n = 0;
+    for (gi, g) in r.groups.iter().enumerate() {
+        let in_remove = |m: usize| remove_dirs.iter().any(|d| r.files[m].path.starts_with(d));
+        if !g.members.iter().any(|&m| in_remove(m)) {
+            continue;
+        }
+        let k = s.sel.keeper[gi];
+        if in_remove(k) {
+            if let Some(&nk) = g.members.iter().find(|&&m| r.files[m].path.starts_with(keep_dir)).or_else(|| g.members.iter().find(|&&m| !in_remove(m))) {
+                s.sel.keeper[gi] = nk;
+                s.sel.marked[nk] = false;
+            } else {
+                continue;
+            }
+        }
+        let k = s.sel.keeper[gi];
+        for &m in &g.members {
+            if m != k && in_remove(m) && !r.files[m].reference && !s.sel.marked[m] {
+                s.sel.marked[m] = true;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Duplicate folders: pick the folder to keep in each group, then select the copies in the others.
+fn open_folders(app: &Rc<App>, ui: &Rc<Ui>) {
+    let dialog = adw::Dialog::builder().title("Duplicate Folders").content_width(760).content_height(600).build();
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&adw::HeaderBar::new());
+    let page = adw::PreferencesPage::new();
+    page.set_description("These folders hold the same files (names and layout may differ). Choose the folder to keep in each group; the copies in the others are then selected for the usual review and Fix step.");
+    let folders = app.state.borrow().result.as_ref().map(|r| r.folders.clone()).unwrap_or_default();
+    for (gi, fg) in folders.iter().enumerate().take(200) {
+        let grp = adw::PreferencesGroup::new();
+        grp.set_title(&format!("Group {} · {} files · {} each", gi + 1, fg.files, fmt_size(fg.bytes)));
+        let mut first: Option<gtk::CheckButton> = None;
+        let choice: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+        for (di, d) in fg.dirs.iter().enumerate() {
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&home_relative(d)).as_str()).subtitle(glib::markup_escape_text(&d.display().to_string()).as_str()).build();
+            let radio = gtk::CheckButton::new();
+            radio.update_property(&[gtk::accessible::Property::Label(&format!("Keep {}", d.display()))]);
+            if let Some(f) = &first {
+                radio.set_group(Some(f));
+            } else {
+                radio.set_active(true);
+                first = Some(radio.clone());
+            }
+            {
+                let choice = choice.clone();
+                radio.connect_toggled(move |r| {
+                    if r.is_active() {
+                        choice.set(di);
+                    }
+                });
+            }
+            row.add_prefix(&radio);
+            row.set_activatable_widget(Some(&radio));
+            let open_b = gtk::Button::from_icon_name("folder-open-symbolic");
+            open_b.add_css_class("flat");
+            open_b.set_valign(gtk::Align::Center);
+            open_b.set_tooltip_text(Some("Open folder"));
+            {
+                let d = d.clone();
+                open_b.connect_clicked(move |_| open(&d));
+            }
+            row.add_suffix(&open_b);
+            grp.add(&row);
+        }
+        let btn = gtk::Button::with_label("Select Copies in the Other Folders");
+        btn.add_css_class("pill");
+        btn.set_halign(gtk::Align::End);
+        btn.set_margin_top(6);
+        {
+            let (app, ui, dirs, choice) = (app.clone(), ui.clone(), fg.dirs.clone(), choice.clone());
+            btn.connect_clicked(move |b| {
+                let keep = dirs[choice.get()].clone();
+                let others: Vec<PathBuf> = dirs.iter().filter(|d| **d != keep).cloned().collect();
+                let n = select_folder_copies(&app, &keep, &others);
+                ui.refresh_all();
+                ui.update_summary(&app);
+                app.toast(&format!("Selected {} files in {} folder{}. Review them, then press Fix Duplicates.", n, others.len(), if others.len() == 1 { "" } else { "s" }));
+                b.set_label("Selected");
+                b.set_sensitive(false);
+            });
+        }
+        grp.set_header_suffix(Some(&btn));
+        page.add(&grp);
+    }
+    tv.set_content(Some(&page));
+    dialog.set_child(Some(&tv));
+    dialog.present(Some(&app.window));
 }
 
 /// Side-by-side view of every file in a group: picture, status and the facts that tell copies apart.

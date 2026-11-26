@@ -291,6 +291,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     for (i, g) in groups.iter_mut().enumerate() {
         g.id = i;
     }
+    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots);
     result.files = files;
     result.groups = groups;
     result.stats.elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -299,4 +300,86 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     }
     progress(Progress { stage: Stage::Done, done: 1, total: 1, bytes: result.stats.bytes_hashed, files_seen: result.stats.files_seen });
     result
+}
+
+/// Folders whose complete contents (as seen by the scan) match another folder's.
+/// Each file's identity is its exact group; a folder holding any unique file can't be a duplicate.
+/// Signatures are order-free sums of hashed identities, so names and layout don't matter.
+pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: &[Root]) -> Vec<FolderGroup> {
+    use std::path::{Path, PathBuf};
+    let mut id_of: HashMap<usize, usize> = HashMap::new();
+    for (gi, g) in exact.iter().enumerate() {
+        for &m in g {
+            id_of.insert(m, gi);
+        }
+    }
+    #[derive(Default)]
+    struct Acc {
+        s1: u64,
+        s2: u64,
+        n: u64,
+        bytes: u64,
+        unique: bool,
+    }
+    let mix = |x: u64, seed: u64| {
+        let mut h = x.wrapping_add(seed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^ (h >> 32)
+    };
+    let root_paths: Vec<&Path> = roots.iter().map(|r| r.path.as_path()).collect();
+    let mut acc: HashMap<PathBuf, Acc> = HashMap::new();
+    for (i, f) in files.iter().enumerate() {
+        let id = id_of.get(&i).copied();
+        let mut d = f.path.parent();
+        while let Some(dir) = d {
+            let a = acc.entry(dir.to_path_buf()).or_default();
+            match id {
+                Some(g) => {
+                    a.s1 = a.s1.wrapping_add(mix(g as u64, 1));
+                    a.s2 = a.s2.wrapping_add(mix(g as u64, 2));
+                }
+                None => a.unique = true,
+            }
+            a.n += 1;
+            a.bytes += f.size;
+            if root_paths.iter().any(|r| *r == dir) {
+                break;
+            }
+            d = dir.parent();
+        }
+    }
+    let mut by_sig: HashMap<(u64, u64, u64, u64), Vec<PathBuf>> = HashMap::new();
+    for (dir, a) in acc {
+        if !a.unique && a.n >= 1 && a.bytes > 0 {
+            by_sig.entry((a.s1, a.s2, a.n, a.bytes)).or_default().push(dir);
+        }
+    }
+    let sigs: Vec<(Vec<PathBuf>, u64, u64)> = by_sig.into_iter().filter(|(_, v)| v.len() >= 2).map(|((_, _, n, b), v)| (v, n, b)).collect();
+    // Every folder with a duplicated signature, before nesting is collapsed.
+    let index: HashMap<PathBuf, usize> = sigs.iter().enumerate().flat_map(|(gi, (v, _, _))| v.iter().map(move |d| (d.clone(), gi))).collect();
+    let mut groups: Vec<(Vec<PathBuf>, u64, u64)> = Vec::new();
+    let mut keep: Vec<bool> = Vec::new();
+    for (gi, (mut v, n, b)) in sigs.into_iter().enumerate() {
+        v.sort();
+        // A folder nested inside another member is the same content seen twice, not a copy.
+        let all = v.clone();
+        v.retain(|d| !all.iter().any(|o| o != d && d.starts_with(o)));
+        if v.len() < 2 {
+            continue;
+        }
+        // Drop a group whose folders all sit inside folders of one other duplicated group:
+        // the bigger folders already cover them.
+        let parents: HashSet<Option<usize>> = v.iter().map(|d| d.parent().and_then(|p| index.get(p).copied()).filter(|pg| *pg != gi)).collect();
+        keep.push(!(parents.len() == 1 && parents.iter().next().unwrap().is_some()));
+        groups.push((v, n, b));
+    }
+    let mut out: Vec<FolderGroup> = groups
+        .drain(..)
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|((dirs, files, bytes), _)| FolderGroup { dirs, files, bytes })
+        .collect();
+    out.sort_by_key(|g| std::cmp::Reverse(g.bytes * (g.dirs.len() as u64 - 1)));
+    out
 }

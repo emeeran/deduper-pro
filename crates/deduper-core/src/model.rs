@@ -238,6 +238,19 @@ pub struct ScanResult {
     pub errors: Vec<(PathBuf, String)>,
     pub notes: Vec<String>,
     pub stats: ScanStats,
+    /// Folders whose whole contents duplicate another folder.
+    #[serde(default)]
+    pub folders: Vec<FolderGroup>,
+}
+
+/// Folders with identical contents (every file inside has a byte-identical twin in each of the others).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FolderGroup {
+    pub dirs: Vec<PathBuf>,
+    /// Files in each folder.
+    pub files: u64,
+    /// Bytes in each folder.
+    pub bytes: u64,
 }
 
 impl ScanResult {
