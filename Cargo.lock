@@ -238,7 +238,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deduper-cli"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "deduper-core",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "deduper-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "deduper-gtk"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-channel",
