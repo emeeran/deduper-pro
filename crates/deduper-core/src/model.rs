@@ -51,11 +51,14 @@ pub struct Modes {
     pub music: bool,
     pub videos: bool,
     pub documents: bool,
+    /// Look-alike file names ("report (1).pdf", "report final.pdf") as a review aid.
+    #[serde(default)]
+    pub names: bool,
 }
 
 impl Default for Modes {
     fn default() -> Self {
-        Modes { exact: true, photos: false, music: false, videos: false, documents: false }
+        Modes { exact: true, photos: false, music: false, videos: false, documents: false, names: false }
     }
 }
 
@@ -176,6 +179,12 @@ pub struct MediaInfo {
     pub taken: Option<String>,
     /// Count of non-empty metadata fields (EXIF/ID3/OPF); richer wins ties.
     pub metadata_fields: u32,
+    /// Photo sharpness (variance of the Laplacian on a 256 px copy); sharper wins among bursts.
+    #[serde(default)]
+    pub sharpness: Option<f32>,
+    /// MusicBrainz recording id from tags, when present.
+    #[serde(default)]
+    pub mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +245,7 @@ impl ScanResult {
     pub fn reclaimable(&self) -> u64 {
         self.groups
             .iter()
+            .filter(|g| g.detector != "name")
             .map(|g| {
                 let total = g.size_total(&self.files);
                 let max = g.members.iter().map(|&i| self.files[i].size).max().unwrap_or(0);

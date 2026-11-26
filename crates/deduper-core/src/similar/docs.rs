@@ -10,7 +10,7 @@ use xxhash_rust::xxh3::xxh3_64_with_seed;
 pub const PERMS: usize = 128;
 const BANDS: usize = 32;
 const ROWS: usize = PERMS / BANDS;
-const MAX_CHARS: usize = 400_000;
+pub(crate) const MAX_CHARS: usize = 400_000;
 
 #[derive(Clone, Debug, Default)]
 pub struct DocPrint {
@@ -147,6 +147,13 @@ pub fn extract(path: &Path) -> Result<Extracted, String> {
                 }
             }
         }
+        "mobi" | "azw" | "azw3" | "prc" => {
+            let m = mobi::read(path)?;
+            ex.text = m.text;
+            ex.title = m.title;
+            ex.author = m.author;
+            ex.isbn = m.isbn;
+        }
         "pdf" => {
             let tool = tools::pdftotext().ok_or("pdftotext not installed")?;
             let out = Command::new(tool).args(["-q", "-l", "60", "-enc", "UTF-8"]).arg(path).arg("-").output().map_err(|e| e.to_string())?;
@@ -213,7 +220,45 @@ pub fn jaccard(a: &[u64], b: &[u64]) -> f32 {
     a.iter().zip(b).filter(|(x, y)| x == y).count() as f32 / a.len() as f32
 }
 
+/// Comic archives: one perceptual hash per page; the page hashes stand in for words.
+fn cbz_pages(path: &Path) -> Result<Vec<String>, String> {
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = (0..z.len())
+        .filter_map(|i| z.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".png") || l.ends_with(".webp") || l.ends_with(".gif")
+        })
+        .collect();
+    names.sort();
+    let mut out = Vec::new();
+    for n in names.iter().take(400) {
+        let mut buf = Vec::new();
+        if let Ok(mut e) = z.by_name(n) {
+            if e.size() > 64 << 20 {
+                continue;
+            }
+            e.read_to_end(&mut buf).ok();
+        }
+        if let Ok(img) = image::load_from_memory(&buf) {
+            let small = image::imageops::resize(&img.thumbnail(256, 256).to_luma8(), 32, 32, image::imageops::FilterType::Triangle);
+            out.push(format!("{:016x}", super::hashing::phash_32(small.as_raw())));
+        }
+    }
+    Ok(out)
+}
+
 pub fn fingerprint(path: &Path, _cat: Category) -> Result<(DocPrint, MediaInfo), String> {
+    if crate::category::ext_lower(path) == "cbz" {
+        let pages = cbz_pages(path)?;
+        if pages.len() < 3 {
+            return Err("too few pages to compare".into());
+        }
+        // Comics are matched page by page (see `cluster`); the page hashes ride in the title field.
+        let print = DocPrint { minhash: vec![u64::MAX; PERMS], isbn: String::new(), title: format!("cbz:{}", pages.join(",")), author: String::new(), words: 20 };
+        return Ok((print, MediaInfo::default()));
+    }
     let ex = extract(path)?;
     let words = normalize_words(&ex.text);
     if words.len() < 20 && ex.isbn.is_empty() {
@@ -254,6 +299,27 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
     for v in by_isbn.values() {
         for w in v.windows(2) {
             link(&mut dsu, w[0], w[1], 99);
+        }
+    }
+    // Comics: share of pages with a perceptual match (pHash distance <= 8).
+    let comics: Vec<(usize, Vec<u64>)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (_, p))| p.title.strip_prefix("cbz:").map(|h| (k, h.split(',').filter_map(|x| u64::from_str_radix(x, 16).ok()).collect())))
+        .collect();
+    for i in 0..comics.len() {
+        for j in i + 1..comics.len() {
+            let (a, pa) = &comics[i];
+            let (b, pb) = &comics[j];
+            let (n, m) = (pa.len(), pb.len());
+            if n.min(m) * 10 < n.max(m) * 8 {
+                continue;
+            }
+            let matched = pa.iter().filter(|x| pb.iter().any(|y| super::hashing::hamming(**x, *y) <= 8)).count();
+            let frac = matched as f32 / n.max(m) as f32;
+            if frac >= th.doc_jaccard.min(0.9) {
+                link(&mut dsu, *a, *b, (frac * 100.0).round() as u8);
+            }
         }
     }
     // LSH bands on MinHash -> candidate pairs -> Jaccard estimate.
@@ -300,4 +366,168 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
             (c.iter().map(|&k| items[k].0).collect(), w)
         })
         .collect()
+}
+
+/// MOBI / AZW / AZW3 (KF8) text: PalmDB records with PalmDOC compression, plus EXTH metadata.
+/// HUFF/CDIC-compressed (rare, old Amazon) and DRM-protected books are reported, not guessed.
+pub mod mobi {
+    use std::path::Path;
+
+    pub struct Book {
+        pub text: String,
+        pub title: String,
+        pub author: String,
+        pub isbn: String,
+    }
+
+    fn be16(b: &[u8], o: usize) -> Option<usize> {
+        Some(u16::from_be_bytes(b.get(o..o + 2)?.try_into().ok()?) as usize)
+    }
+    fn be32(b: &[u8], o: usize) -> Option<usize> {
+        Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize)
+    }
+
+    pub fn palmdoc_decompress(src: &[u8]) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::with_capacity(src.len() * 2);
+        let mut i = 0;
+        while i < src.len() {
+            let c = src[i];
+            i += 1;
+            match c {
+                1..=8 => {
+                    let n = (c as usize).min(src.len() - i);
+                    out.extend_from_slice(&src[i..i + n]);
+                    i += n;
+                }
+                0x80..=0xBF => {
+                    if i >= src.len() {
+                        break;
+                    }
+                    let pair = ((c as usize) << 8) | src[i] as usize;
+                    i += 1;
+                    let dist = (pair >> 3) & 0x7FF;
+                    let len = (pair & 7) + 3;
+                    if dist == 0 || dist > out.len() {
+                        continue;
+                    }
+                    let start = out.len() - dist;
+                    for k in 0..len {
+                        let b = out[start + k];
+                        out.push(b);
+                    }
+                }
+                0xC0..=0xFF => {
+                    out.push(b' ');
+                    out.push(c ^ 0x80);
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// Size of the trailing entries the MOBI "extra data flags" append to a text record.
+    fn trailing_size(rec: &[u8], flags: usize) -> usize {
+        let mut size = 0usize;
+        let mut f = flags >> 1;
+        while f != 0 {
+            if f & 1 == 1 {
+                // Backward-encoded variable-width integer at the end of what remains.
+                let end = rec.len().saturating_sub(size);
+                let mut v = 0usize;
+                let mut shift = 0;
+                let mut pos = end;
+                while pos > 0 && shift < 28 {
+                    pos -= 1;
+                    let b = rec[pos] as usize;
+                    v |= (b & 0x7F) << shift;
+                    shift += 7;
+                    if b & 0x80 != 0 {
+                        break;
+                    }
+                }
+                size += v;
+            }
+            f >>= 1;
+        }
+        if flags & 1 == 1 {
+            let end = rec.len().saturating_sub(size);
+            if end > 0 {
+                size += (rec[end - 1] & 3) as usize + 1;
+            }
+        }
+        size
+    }
+
+    pub fn read(path: &Path) -> Result<Book, String> {
+        let b = std::fs::read(path).map_err(|e| e.to_string())?;
+        if b.len() < 78 + 8 || &b[60..68] != b"BOOKMOBI" && &b[60..68] != b"TEXtREAd" {
+            return Err("not a MOBI/PalmDOC file".into());
+        }
+        let nrec = be16(&b, 76).ok_or("bad header")?;
+        let rec_off = |i: usize| be32(&b, 78 + i * 8);
+        let r0 = rec_off(0).ok_or("bad record table")?;
+        let compression = be16(&b, r0).ok_or("bad record 0")?;
+        let text_recs = be16(&b, r0 + 8).ok_or("bad record 0")?;
+        let encryption = be16(&b, r0 + 12).unwrap_or(0);
+        if encryption != 0 {
+            return Err("DRM-protected ebook".into());
+        }
+        if compression == 17480 {
+            return Err("HUFF/CDIC-compressed MOBI is not supported".into());
+        }
+        let mut book = Book { text: String::new(), title: String::new(), author: String::new(), isbn: String::new() };
+        let mut utf8 = true;
+        let mut extra_flags = 0;
+        if b.get(r0 + 16..r0 + 20) == Some(b"MOBI") {
+            let hlen = be32(&b, r0 + 20).unwrap_or(0);
+            utf8 = be32(&b, r0 + 28) == Some(65001);
+            if hlen >= 0xE4 {
+                extra_flags = be16(&b, r0 + 0xF2).unwrap_or(0);
+            }
+            // Full name.
+            if let (Some(no), Some(nl)) = (be32(&b, r0 + 0x54), be32(&b, r0 + 0x58)) {
+                if let Some(n) = b.get(r0 + no..r0 + no + nl) {
+                    book.title = String::from_utf8_lossy(n).into_owned();
+                }
+            }
+            // EXTH block: 100 author, 503 title, 104 ISBN.
+            let exth_flag = be32(&b, r0 + 0x80).unwrap_or(0);
+            let e = r0 + 16 + hlen;
+            if exth_flag & 0x40 != 0 && b.get(e..e + 4) == Some(b"EXTH") {
+                let count = be32(&b, e + 8).unwrap_or(0);
+                let mut p = e + 12;
+                for _ in 0..count.min(1000) {
+                    let (Some(t), Some(l)) = (be32(&b, p), be32(&b, p + 4)) else { break };
+                    if l < 8 {
+                        break;
+                    }
+                    let data = b.get(p + 8..p + l).map(|d| String::from_utf8_lossy(d).trim().to_string()).unwrap_or_default();
+                    match t {
+                        100 if book.author.is_empty() => book.author = data,
+                        503 => book.title = data,
+                        104 => book.isbn = data.chars().filter(|c| c.is_ascii_digit() || *c == 'X').collect(),
+                        _ => {}
+                    }
+                    p += l;
+                }
+            }
+        }
+        let mut raw = Vec::new();
+        for i in 1..=text_recs.min(nrec.saturating_sub(1)) {
+            let (Some(s), e) = (rec_off(i), rec_off(i + 1).unwrap_or(b.len())) else { break };
+            let Some(rec) = b.get(s..e.min(b.len())) else { break };
+            let rec = &rec[..rec.len().saturating_sub(trailing_size(rec, extra_flags))];
+            match compression {
+                2 => raw.extend(palmdoc_decompress(rec)),
+                _ => raw.extend_from_slice(rec),
+            }
+            if raw.len() > super::MAX_CHARS * 6 {
+                break;
+            }
+        }
+        let text = if utf8 { String::from_utf8_lossy(&raw).into_owned() } else { raw.iter().map(|&c| c as char).collect() };
+        book.text = super::strip_tags(&text);
+        Ok(book)
+    }
 }

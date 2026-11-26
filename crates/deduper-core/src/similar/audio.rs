@@ -73,6 +73,14 @@ fn tags(path: &Path) -> (MediaInfo, String, f32) {
             if let (Some(a), Some(ti)) = (&media.artist, &media.title) {
                 key = format!("{}|{}", normalize(a), normalize(ti));
             }
+            // A MusicBrainz recording id names the exact recording: stronger than artist|title.
+            if let Some(id) = t.get_string(&lofty::tag::ItemKey::MusicBrainzRecordingId) {
+                let id = id.trim().to_lowercase();
+                if id.len() >= 32 {
+                    key = format!("mbid:{}", id);
+                    media.mbid = Some(id);
+                }
+            }
         }
     }
     (media, key, dur)

@@ -24,3 +24,28 @@ pub fn pdftotext() -> Option<&'static PathBuf> {
     static P: OnceLock<Option<PathBuf>> = OnceLock::new();
     P.get_or_init(|| which("pdftotext")).as_ref()
 }
+pub fn heif_convert() -> Option<&'static PathBuf> {
+    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+    P.get_or_init(|| which("heif-dec").or_else(|| which("heif-convert"))).as_ref()
+}
+pub fn notify_send() -> Option<&'static PathBuf> {
+    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+    P.get_or_init(|| which("notify-send")).as_ref()
+}
+
+/// A unique temporary file path in the user cache (or /tmp), removed when dropped.
+pub struct TempPath(pub PathBuf);
+impl TempPath {
+    pub fn new(ext: &str) -> TempPath {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = crate::paths::cache_db().and_then(|p| p.parent().map(|d| d.join("tmp"))).unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        TempPath(dir.join(format!("d{}-{}.{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed), ext)))
+    }
+}
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}

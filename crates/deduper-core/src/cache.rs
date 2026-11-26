@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 /// Bump when any fingerprint algorithm changes; old rows are then ignored.
-pub const ALGO_VERSION: i64 = 1;
+pub const ALGO_VERSION: i64 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {

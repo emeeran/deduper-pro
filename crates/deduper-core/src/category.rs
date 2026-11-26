@@ -9,12 +9,13 @@ pub fn ext_lower(path: &Path) -> String {
 pub fn by_extension(ext: &str) -> Category {
     match ext {
         "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
-        | "avif" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" => Category::Photo,
+        | "avif" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "orf" | "rw2" | "raf"
+        | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw" => Category::Photo,
         "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp"
         | "ts" | "mts" | "m2ts" => Category::Video,
         "mp3" | "flac" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "wav" | "wma" | "alac" | "aiff"
         | "aif" | "ape" | "wv" => Category::Music,
-        "epub" | "mobi" | "azw" | "azw3" | "fb2" | "djvu" | "cbz" | "cbr" => Category::Ebook,
+        "epub" | "mobi" | "azw" | "azw3" | "prc" | "fb2" | "djvu" | "cbz" | "cbr" => Category::Ebook,
         "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "tex" | "xls" | "xlsx"
         | "ods" | "ppt" | "pptx" | "odp" | "csv" | "html" | "htm" | "pages" | "key" | "numbers" => {
             Category::Document
@@ -43,7 +44,7 @@ pub fn by_magic(head: &[u8], ext: &str) -> Option<Category> {
     if h.len() >= 12 && &h[4..8] == b"ftyp" {
         let brand = &h[8..12];
         return Some(match brand {
-            b"heic" | b"heix" | b"mif1" | b"msf1" | b"avif" => Category::Photo,
+            b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" | b"avif" | b"avis" | b"crx " => Category::Photo,
             b"M4A " | b"M4B " | b"M4P " => Category::Music,
             _ => Category::Video,
         });
@@ -73,4 +74,9 @@ pub fn by_magic(head: &[u8], ext: &str) -> Option<Category> {
 pub fn detect(path: &Path, head: &[u8]) -> Category {
     let ext = ext_lower(path);
     by_magic(head, &ext).unwrap_or_else(|| by_extension(&ext))
+}
+
+/// Camera RAW formats (decoded through their embedded JPEG preview).
+pub fn is_raw(ext: &str) -> bool {
+    matches!(ext, "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw")
 }

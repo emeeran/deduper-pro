@@ -138,7 +138,30 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         let items = analyze(&mut files, &idxs, &cache, Kind::Photo, Stage::Photos, cancel, progress, &mut errs,
             photo::PhotoPrint::from_bytes, |p| p.to_bytes(), |f| photo::fingerprint(&f.path));
         result.stats.analyzed_media += items.len() as u64;
-        for (c, s) in photo::cluster(&items, th) {
+        // A RAW file and the JPEG the camera saved next to it are one shot, not duplicates.
+        let mut stems: HashMap<(std::path::PathBuf, String), Vec<usize>> = HashMap::new();
+        for &(i, _) in &items {
+            let p = &files[i].path;
+            if let (Some(d), Some(st)) = (p.parent(), p.file_stem()) {
+                stems.entry((d.to_path_buf(), st.to_string_lossy().to_lowercase())).or_default().push(i);
+            }
+        }
+        let mut pairs: HashSet<(usize, usize)> = HashSet::new();
+        for v in stems.values().filter(|v| v.len() > 1) {
+            for &a in v {
+                for &b in v {
+                    let ra = crate::category::is_raw(&crate::category::ext_lower(&files[a].path));
+                    let rb = crate::category::is_raw(&crate::category::ext_lower(&files[b].path));
+                    if ra != rb {
+                        pairs.insert((a, b));
+                    }
+                }
+            }
+        }
+        if crate::similar::tools::heif_convert().is_none() && items.len() < idxs.len() {
+            add_notes("libheif (heif-dec) not found: HEIC/AVIF photos get exact matching only.", &mut result.notes);
+        }
+        for (c, s) in photo::cluster_with(&items, th, &|a, b| pairs.contains(&(a, b))) {
             similar.push((c, s, Category::Photo, "photo"));
         }
         cache.flush();
@@ -175,7 +198,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             .into_iter()
             .filter(|&i| {
                 let e = crate::category::ext_lower(&files[i].path);
-                matches!(e.as_str(), "txt" | "md" | "markdown" | "csv" | "tex" | "rtf" | "html" | "htm" | "docx" | "pptx" | "odt" | "odp" | "ods" | "epub" | "pdf")
+                matches!(e.as_str(), "txt" | "md" | "markdown" | "csv" | "tex" | "rtf" | "html" | "htm" | "docx" | "pptx" | "odt" | "odp" | "ods" | "epub" | "pdf" | "mobi" | "azw" | "azw3" | "prc" | "cbz")
             })
             .collect();
         let items = analyze(&mut files, &idxs, &cache, Kind::Doc, Stage::Documents, cancel, progress, &mut errs,
@@ -186,6 +209,22 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             similar.push((c, s, cat, "text"));
         }
         cache.flush();
+    }
+    if opts.modes.names && !cancel.load(Ordering::Relaxed) {
+        let mut by_name: HashMap<(Category, String), Vec<usize>> = HashMap::new();
+        for (i, f) in files.iter().enumerate() {
+            let key = crate::rules::normalized_name(&f.path);
+            if key.chars().filter(|c| c.is_alphabetic()).count() >= 4 {
+                by_name.entry((f.category, key)).or_default().push(i);
+            }
+        }
+        for v in by_name.into_values() {
+            // Very common names ("image", "document") carry no signal.
+            if v.len() >= 2 && v.len() <= 25 {
+                let cat = files[v[0]].category;
+                similar.push((v, 60, cat, "name"));
+            }
+        }
     }
     // "Could not analyze" entries are reported, never silently dropped.
     result.errors.extend(errs);

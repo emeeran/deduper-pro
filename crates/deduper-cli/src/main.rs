@@ -23,7 +23,7 @@ USAGE:
 
 SCAN OPTIONS:
   --ref <PATH>         Protected folder: matched against, never changed (repeatable)
-  --mode <LIST>        exact,photos,music,videos,docs or all   (default: exact)
+  --mode <LIST>        exact,photos,music,videos,docs,names or all  (default: exact)
   --min-size <BYTES>   Ignore smaller files (default 1024)
   --exclude <GLOB>     Skip matching paths (repeatable)
   --hidden             Include hidden files
@@ -243,7 +243,8 @@ fn run() -> Result<i32, String> {
                         "music" | "audio" => modes.music = true,
                         "videos" | "video" => modes.videos = true,
                         "docs" | "documents" | "ebooks" => modes.documents = true,
-                        "all" => modes = Modes { exact: true, photos: true, music: true, videos: true, documents: true },
+                        "names" => modes.names = true,
+                        "all" => modes = Modes { exact: true, photos: true, music: true, videos: true, documents: true, names: true },
                         o => return Err(format!("unknown mode {}", o)),
                     }
                 }

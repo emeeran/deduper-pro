@@ -70,7 +70,7 @@ impl ScanMode {
             ScanMode::Music => (Modes { music: true, ..Default::default() }, vec![Category::Music]),
             ScanMode::Videos => (Modes { videos: true, ..Default::default() }, vec![Category::Video]),
             ScanMode::Documents => (Modes { documents: true, ..Default::default() }, vec![Category::Document, Category::Ebook]),
-            ScanMode::Deep => (Modes { exact: true, photos: true, music: true, videos: true, documents: true }, vec![]),
+            ScanMode::Deep => (Modes { exact: true, photos: true, music: true, videos: true, documents: true, names: true }, vec![]),
         };
         base.modes = modes;
         base.categories = cats;

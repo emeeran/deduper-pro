@@ -74,7 +74,9 @@ fn score(rule: &Rule, f: &FileEntry) -> i128 {
             let px = f.media.width.unwrap_or(0) as i128 * f.media.height.unwrap_or(0) as i128;
             let lossless = f.media.lossless.unwrap_or(false) as i128;
             let br = f.media.bitrate_kbps.unwrap_or(0) as i128;
-            (px << 24) + (lossless << 20) + br
+            // Sharpness breaks ties between same-size frames of a burst.
+            let sharp = f.media.sharpness.unwrap_or(0.0).clamp(0.0, 65535.0) as i128;
+            (px << 48) + (lossless << 44) + (br << 16) + sharp
         }
         Rule::RichestMetadata => f.media.metadata_fields as i128,
         Rule::Oldest => -(f.mtime_ns as i128),
@@ -125,6 +127,34 @@ impl Selection {
     }
 }
 
+/// A file name with copy markers, versions and punctuation removed: "Report (1).pdf",
+/// "report_final.PDF" and "Copy of report.pdf" all become "report|pdf".
+pub fn normalized_name(path: &Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = crate::category::ext_lower(path);
+    let mut s = stem.replace(['_', '-', '.'], " ");
+    for m in ["copy of ", " copy", " kopie", " final", " new", " old", " backup", " edited", " v2", " v3", " v4", " ver2", " rev1", " rev2"] {
+        s = s.replace(m, " ");
+    }
+    // Drop bracketed numbers and trailing counters: "(1)", "[2]", " 3".
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in s.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = out.split_whitespace().collect();
+    let mut words = words;
+    while words.len() > 1 && words.last().map_or(false, |w| w.chars().all(|c| c.is_ascii_digit()) && w.len() <= 3) {
+        words.pop();
+    }
+    format!("{}|{}", words.join(" "), ext)
+}
+
 /// Mark every non-keeper (skipping reference files and hardlinks of the keeper).
 /// Similar groups are only marked when `include_similar` is set.
 pub fn auto_select(r: &ScanResult, rules: &[Rule], include_similar: bool) -> Selection {
@@ -132,7 +162,8 @@ pub fn auto_select(r: &ScanResult, rules: &[Rule], include_similar: bool) -> Sel
     for (gi, g) in r.groups.iter().enumerate() {
         let k = choose_keeper(g, &r.files, rules);
         sel.keeper[gi] = k;
-        if g.kind == MatchKind::Similar && !include_similar {
+        // Name-only matches are a review aid: never selected automatically.
+        if g.kind == MatchKind::Similar && (!include_similar || g.detector == "name") {
             continue;
         }
         mark_group(r, &mut sel, gi);
@@ -146,8 +177,23 @@ pub fn mark_group(r: &ScanResult, sel: &mut Selection, gi: usize) {
     let kf = &r.files[k];
     for &m in &g.members {
         let f = &r.files[m];
-        sel.marked[m] = m != k && !f.reference && !(f.dev == kf.dev && f.ino == kf.ino);
+        sel.marked[m] = m != k && !f.reference && !(f.dev == kf.dev && f.ino == kf.ino) && !raw_companion(&kf.path, &f.path);
     }
+}
+
+/// True for a camera RAW file and the JPEG/HEIC saved beside it (same folder and name): one shot,
+/// so auto select never removes the keeper's companion.
+pub fn raw_companion(a: &Path, b: &Path) -> bool {
+    if a.parent() != b.parent() {
+        return false;
+    }
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase());
+    if stem(a) != stem(b) {
+        return false;
+    }
+    let ra = crate::category::is_raw(&crate::category::ext_lower(a));
+    let rb = crate::category::is_raw(&crate::category::ext_lower(b));
+    ra != rb
 }
 
 pub fn set_keeper(r: &ScanResult, sel: &mut Selection, gi: usize, file: usize, remark: bool) {
