@@ -163,6 +163,10 @@ fn build_window(app: &adw::Application) {
     tv.set_content(Some(&toasts));
     window.set_content(Some(&tv));
     window.present();
+    {
+        let a = app_state.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || results::maybe_prompt_empty(&a));
+    }
 
     // Debug hook for screenshots: DEDUPER_AUTOSCAN=path1:path2 starts a scan right away.
     if let Ok(paths) = std::env::var("DEDUPER_AUTOSCAN") {

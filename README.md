@@ -30,7 +30,9 @@ These rules are enforced in the core library, not just the UI, and covered by `c
 - Similar (not byte-identical) files can only be moved or trashed, never permanently deleted or replaced by links.
 - Permanent delete and link replacement byte-verify against the keeper first. Deleting over 100 files or 10 GB needs you to type DELETE.
 - Every action is written to a journal (`~/.local/share/deduper/journal.db`) before files change. Moves, Trash and link replacements can be undone from History or `deduper undo`. Interrupted batches are flagged on next launch.
-- Moved files keep their full original path under `~/dupes-found/<timestamp>/`, with a `MANIFEST.jsonl` so they can be restored by hand.
+- Moved files keep their full original path under `dupes-found/<timestamp>/`, with a `MANIFEST.jsonl` so they can be restored by hand.
+- One `dupes-found` per drive: files on another drive go to `<that drive's mount point>/dupes-found/`, so every move is a single atomic rename and never a copy. If that drive is read-only, they fall back to `~/dupes-found` with a verified copy, and the dry run says so.
+- Moved duplicates are not kept forever. After 30 days the app offers to empty them at startup (Remind Me Later snoozes for a week) and `deduper history` prints a hint. Emptying deletes a moved copy only while its keeper still exists and, for exact matches, is still byte-identical; otherwise the copy stays and can still be undone. Set `DEDUPER_STALE_DAYS` to change the 30 days.
 - System folders (`/usr`, `/etc`, `/var`, …) are refused.
 
 ## Footprint
@@ -69,8 +71,8 @@ make test   # unit + integration tests of the core (safety invariants)
 make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
 ```
 
-- `tests/e2e/cli_e2e.py` (17 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree.
-- `tests/e2e/gui_e2e.py` (30 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, and confirms a permanent delete of similar files is refused. Screenshots of each step land in `$E2E_SHOTS`.
+- `tests/e2e/cli_e2e.py` (19 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`), and `empty-old` deletes only copies whose keeper is intact.
+- `tests/e2e/gui_e2e.py` (36 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty). Screenshots of each step land in `$E2E_SHOTS`.
   Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
 
 ## CLI
@@ -81,6 +83,8 @@ deduper scan ~/Music --mode music --action move --similar            # dry run
 deduper scan ~/Music --mode music --action move --similar --execute  # do it
 deduper undo            # undo the last batch
 deduper history
+deduper empty-old                   # list moved duplicates older than 30 days (dry run)
+deduper empty-old --days 60 --execute
 deduper scan ~/Docs --json report.json && deduper apply report.json --action trash --execute
 ```
 
@@ -101,4 +105,8 @@ scripts/              fixture generator and screenshot helpers
 - MOBI/AZW3 text extraction (exact match only).
 - `io_uring` reads, physical-offset ordering on HDDs, reflink replacement.
 - Flatpak packaging and a proper app icon.
-- Saved scan profiles and per-volume dupes-found folders.
+- Saved scan profiles.
+
+## Licence
+
+MIT OR Apache-2.0, at your choice, for the whole project (the GTK app included). All dependencies are compatible with this: GTK and libadwaita are LGPL and linked dynamically, and the optional tools (`fpcalc`, `ffmpeg`, `pdftotext`) run as separate programs, so their licences don't extend to Deduper.

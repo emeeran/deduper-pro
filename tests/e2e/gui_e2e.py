@@ -159,7 +159,7 @@ def text_of(regex):
 def main():
     before = snapshot(LIB)
     env = dict(os.environ, HOME=HOME, XDG_DATA_HOME=f"{HOME}/.local/share", XDG_CACHE_HOME=f"{HOME}/.cache",
-               DEDUPER_AUTOSCAN=f"{LIB}:{LIB}/Protected")
+               XDG_CONFIG_HOME=f"{HOME}/.config", DEDUPER_AUTOSCAN=f"{LIB}:{LIB}/Protected")
     proc = subprocess.Popen([BIN], env=env, stdout=open(f"{SHOTS}/app.log", "w"), stderr=subprocess.STDOUT)
     checks = []
     def check(desc, cond):
@@ -277,6 +277,39 @@ def main():
         check("permanent delete of similar files is refused", refusal)
         click(wait_for("push button", "OK"))
         check("refusal changed nothing", snapshot(LIB) == before)
+
+        log("step 9: startup prompt to empty old duplicates")
+        proc.terminate(); proc.wait(10)
+        cli = os.path.join(os.path.dirname(BIN), "deduper")
+        subprocess.run([cli, "scan", LIB, "--ref", f"{LIB}/Protected", "--action", "move", "--execute", "-q"], env=env, check=True)
+        dest = f"{HOME}/dupes-found"
+        man = [m for b in os.listdir(dest) for m in map(json.loads, open(f"{dest}/{b}/MANIFEST.jsonl")) if os.path.exists(m["moved_to"])]
+        env2 = {k: v for k, v in env.items() if not k.startswith("DEDUPER_AUTOSCAN")}
+        env2["DEDUPER_STALE_DAYS"] = "0"
+        def launch():
+            return subprocess.Popen([BIN], env=env2, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+        proc = launch()
+        app_root()
+        dlg = wait_for("label", "Empty old duplicates?", timeout=15)
+        shot("empty-prompt")
+        check(f"prompt appears for {len(man)} old moved duplicates", dlg and find_all("label", regex=rf"^{len(man)} duplicate files \("))
+        click(wait_for("push button", "Remind Me Later"))
+        check("Remind Me Later leaves dupes-found alone", all(os.path.exists(m["moved_to"]) for m in man))
+        proc.terminate(); proc.wait(10)
+        proc = launch()
+        app_root(); time.sleep(2.5)
+        check("snoozed prompt stays hidden on the next start", not find_all("label", "Empty old duplicates?"))
+        proc.terminate(); proc.wait(10)
+        os.remove(f"{HOME}/.config/deduper/gui.json")
+        proc = launch()
+        app_root()
+        wait_for("label", "Empty old duplicates?", timeout=15)
+        click(wait_for("push button", regex=r"^Empty "))
+        toast = wait_for("label", regex=rf"^Emptied {len(man)} old duplicates", timeout=20)
+        shot("emptied")
+        check(f"toast confirms emptying ({toast.name})", toast)
+        check("moved duplicates are deleted", not any(os.path.exists(m["moved_to"]) for m in man))
+        check("every kept copy is still in the library", all(os.path.exists(m["keeper"]) for m in man))
     except Exception:
         traceback.print_exc()
         shot("exception")

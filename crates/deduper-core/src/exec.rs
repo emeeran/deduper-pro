@@ -19,10 +19,21 @@ pub struct BatchInfo {
     pub id: i64,
     pub created: i64,
     pub action: String,
+    /// First dupes-found folder (for display).
     pub dest: Option<String>,
+    /// Every dupes-found batch folder (one per drive).
+    pub dirs: Vec<String>,
     pub state: String,
     pub ops_done: i64,
     pub bytes: i64,
+}
+
+/// A move batch whose files have sat in dupes-found longer than the stale threshold.
+#[derive(Debug, Clone, Serialize)]
+pub struct StaleBatch {
+    pub info: BatchInfo,
+    pub files: usize,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -62,6 +73,8 @@ impl Journal {
              CREATE TABLE IF NOT EXISTS op(batch INTEGER, seq INTEGER, src TEXT, dst TEXT, keeper TEXT, size INTEGER,
                mtime INTEGER, mode INTEGER, state TEXT, error TEXT, PRIMARY KEY(batch, seq));",
         )?;
+        // Columns added after 0.1.0.
+        let _ = conn.execute("ALTER TABLE op ADD COLUMN exact INTEGER DEFAULT 0", []);
         // Anything still "running" was interrupted by a crash or power loss.
         conn.execute("UPDATE batch SET state='interrupted' WHERE state='running'", [])?;
         Ok(Journal { conn })
@@ -70,22 +83,102 @@ impl Journal {
     pub fn batches(&self, limit: usize) -> Vec<BatchInfo> {
         let mut st = match self.conn.prepare(
             "SELECT b.id, b.created, b.action, b.dest, b.state, b.bytes,
-                    (SELECT COUNT(*) FROM op WHERE op.batch=b.id AND op.state IN ('done','undone'))
+                    (SELECT COUNT(*) FROM op WHERE op.batch=b.id AND op.state IN ('done','undone','emptied'))
              FROM batch b ORDER BY b.id DESC LIMIT ?1",
         ) {
             Ok(s) => s,
             Err(_) => return vec![],
         };
         st.query_map(params![limit as i64], |r| {
-            Ok(BatchInfo { id: r.get(0)?, created: r.get(1)?, action: r.get(2)?, dest: r.get(3)?, state: r.get(4)?, bytes: r.get(5)?, ops_done: r.get(6)? })
+            let all: Option<String> = r.get(3)?;
+            let dirs: Vec<String> = all.as_deref().unwrap_or("").lines().filter(|l| !l.is_empty()).map(|l| l.to_string()).collect();
+            Ok(BatchInfo { id: r.get(0)?, created: r.get(1)?, action: r.get(2)?, dest: dirs.first().cloned(), dirs, state: r.get(4)?, bytes: r.get(5)?, ops_done: r.get(6)? })
         })
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default()
     }
 
+    /// Move batches older than `days` that still have files in dupes-found.
+    pub fn stale_batches(&self, days: i64) -> Vec<StaleBatch> {
+        let cutoff = now() - days * 86400;
+        let mut out = Vec::new();
+        for b in self.batches(10_000) {
+            if b.action != "move" || b.created > cutoff || !matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone") {
+                continue;
+            }
+            let (mut files, mut bytes) = (0usize, 0u64);
+            for (dst, size) in self.done_dsts(b.id) {
+                if Path::new(&dst).is_file() {
+                    files += 1;
+                    bytes += size;
+                }
+            }
+            if files > 0 {
+                out.push(StaleBatch { info: b, files, bytes });
+            }
+        }
+        out
+    }
+
+    fn done_dsts(&self, batch: i64) -> Vec<(String, u64)> {
+        let Ok(mut st) = self.conn.prepare("SELECT dst, size FROM op WHERE batch=?1 AND state='done' AND dst IS NOT NULL") else { return vec![] };
+        st.query_map(params![batch], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
+    }
+
+    /// Permanently delete a move batch's files from dupes-found. A file is only deleted while the
+    /// copy that was kept still exists (and, for exact matches, is still byte-identical), so
+    /// emptying can never remove the last copy. Returns (files deleted, bytes freed, files kept).
+    pub fn empty_batch(&mut self, batch: i64) -> anyhow::Result<(usize, u64, Vec<(PathBuf, String)>)> {
+        let (action, dest): (String, Option<String>) = self.conn.query_row("SELECT action, dest FROM batch WHERE id=?1", params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        anyhow::ensure!(action == "move", "only moved files can be emptied");
+        let roots: Vec<PathBuf> = dest.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+        let ops: Vec<(i64, String, String, u64, bool)> = {
+            let mut st = self.conn.prepare("SELECT seq, dst, keeper, size, COALESCE(exact, 0) FROM op WHERE batch=?1 AND state='done' AND dst IS NOT NULL")?;
+            let rows = st.query_map(params![batch], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as u64, r.get::<_, i64>(4)? != 0)))?;
+            rows.flatten().collect()
+        };
+        let (mut deleted, mut freed, mut kept) = (0usize, 0u64, Vec::new());
+        for (seq, dst, keeper, size, exact) in ops {
+            let dst = PathBuf::from(dst);
+            let keeper = PathBuf::from(keeper);
+            if !dst.is_file() {
+                continue;
+            }
+            let safe = match fs::metadata(&keeper) {
+                Ok(m) if m.is_file() => !exact || files_identical(&dst, &keeper).unwrap_or(false),
+                _ => false,
+            };
+            if !safe {
+                kept.push((dst, "the copy that was kept has changed or is gone, so this one was not deleted".into()));
+                continue;
+            }
+            fs::remove_file(&dst)?;
+            self.conn.execute("UPDATE op SET state='emptied' WHERE batch=?1 AND seq=?2", params![batch, seq])?;
+            deleted += 1;
+            freed += size;
+            // Tidy now-empty folders up to the batch folder.
+            for dir in dst.ancestors().skip(1) {
+                if roots.iter().any(|r| r.starts_with(dir) && r != dir) || fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+        for r in &roots {
+            if kept.iter().all(|(p, _)| !p.starts_with(r)) {
+                let _ = fs::remove_file(r.join("MANIFEST.jsonl"));
+                let _ = fs::remove_dir(r);
+            }
+        }
+        let state = if kept.is_empty() { "emptied" } else { "partially emptied" };
+        self.conn.execute("UPDATE batch SET state=?2 WHERE id=?1", params![batch, state])?;
+        Ok((deleted, freed, kept))
+    }
+
     pub fn last_undoable(&self) -> Option<i64> {
         self.conn
-            .query_row("SELECT id FROM batch WHERE state IN ('done','interrupted','partial') AND action != 'delete' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .query_row("SELECT id FROM batch WHERE state IN ('done','interrupted','partial','partially emptied') AND action != 'delete' ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
             .optional()
             .ok()
             .flatten()
@@ -219,7 +312,8 @@ fn unchanged(op: &PlanOp) -> Result<(), String> {
 
 pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> anyhow::Result<ExecReport> {
     let dest = match &plan.action {
-        Action::MoveTo(d) => Some(d.join(&plan.batch).to_string_lossy().into_owned()),
+        Action::MoveTo(d) if plan.dest_roots.is_empty() => Some(d.join(&plan.batch).to_string_lossy().into_owned()),
+        Action::MoveTo(_) => Some(plan.dest_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")),
         _ => None,
     };
     journal.conn.execute(
@@ -228,14 +322,8 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     )?;
     let batch_id = journal.conn.last_insert_rowid();
     let mut rep = ExecReport { batch_id, ..Default::default() };
-    let mut manifest = match &plan.action {
-        Action::MoveTo(d) => {
-            let dir = d.join(&plan.batch);
-            fs::create_dir_all(&dir)?;
-            Some(fs::OpenOptions::new().create(true).append(true).open(dir.join("MANIFEST.jsonl"))?)
-        }
-        _ => None,
-    };
+    // One MANIFEST.jsonl per batch folder (one per drive), opened on first use.
+    let mut manifests: std::collections::HashMap<PathBuf, fs::File> = std::collections::HashMap::new();
     for (seq, op) in plan.ops.iter().enumerate() {
         progress(seq, plan.ops.len());
         if cancel.load(Ordering::Relaxed) {
@@ -261,8 +349,8 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
         }
         let planned_dst = op.dst.clone().map(|p| p.to_string_lossy().into_owned());
         journal.conn.execute(
-            "INSERT INTO op(batch, seq, src, dst, keeper, size, mtime, mode, state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending')",
-            params![batch_id, seq as i64, op.src.to_string_lossy(), planned_dst, op.keeper.to_string_lossy(), op.size as i64, op.mtime_ns, op.mode],
+            "INSERT INTO op(batch, seq, src, dst, keeper, size, mtime, mode, state, exact) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending',?9)",
+            params![batch_id, seq as i64, op.src.to_string_lossy(), planned_dst, op.keeper.to_string_lossy(), op.size as i64, op.mtime_ns, op.mode, op.exact as i64],
         )?;
         let result: std::io::Result<Option<PathBuf>> = match &plan.action {
             Action::MoveTo(_) => {
@@ -290,7 +378,18 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     "UPDATE op SET state='done', dst=COALESCE(?3, dst) WHERE batch=?1 AND seq=?2",
                     params![batch_id, seq as i64, dst.as_ref().map(|d| d.to_string_lossy().into_owned())],
                 )?;
-                if let (Some(m), Some(d)) = (manifest.as_mut(), &dst) {
+                let batch_root = match (&plan.action, &dst) {
+                    (Action::MoveTo(_), Some(d)) => d.ancestors().find(|a| a.file_name().map(|n| n == plan.batch.as_str()).unwrap_or(false)).map(|p| p.to_path_buf()),
+                    _ => None,
+                };
+                let manifest = batch_root.and_then(|root| {
+                    if !manifests.contains_key(&root) {
+                        let f = fs::OpenOptions::new().create(true).append(true).open(root.join("MANIFEST.jsonl")).ok()?;
+                        manifests.insert(root.clone(), f);
+                    }
+                    manifests.get_mut(&root)
+                });
+                if let (Some(m), Some(d)) = (manifest, &dst) {
                     let line = serde_json::json!({
                         "original": op.src, "moved_to": d, "keeper": op.keeper, "size": op.size,
                         "mtime_ns": op.mtime_ns, "mode": op.mode, "exact": op.exact,

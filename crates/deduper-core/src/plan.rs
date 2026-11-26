@@ -62,6 +62,9 @@ pub struct Plan {
     pub ops: Vec<PlanOp>,
     pub bytes: u64,
     pub warnings: Vec<String>,
+    /// Every dupes-found batch folder this plan writes to (one per drive for moves).
+    #[serde(default)]
+    pub dest_roots: Vec<PathBuf>,
 }
 
 impl Plan {
@@ -95,6 +98,14 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
     let batch = batch_name();
     let mut ops = Vec::new();
     let mut warnings = Vec::new();
+    // Moves stay on the file's own drive: files on another drive than the chosen folder go to
+    // `<that drive's mount point>/dupes-found`, so every move is an atomic rename, never a copy.
+    let main_dev = match &action {
+        Action::MoveTo(dir) => crate::paths::device_of(dir),
+        _ => None,
+    };
+    let mut per_volume: std::collections::HashMap<u64, Option<PathBuf>> = std::collections::HashMap::new();
+    let mut dest_roots: Vec<PathBuf> = Vec::new();
     for (gi, g) in r.groups.iter().enumerate() {
         let marked: Vec<usize> = g.members.iter().copied().filter(|&m| sel.marked[m]).collect();
         if marked.is_empty() {
@@ -141,7 +152,33 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                 _ => {}
             }
             let dst = match &action {
-                Action::MoveTo(dir) => Some(move_destination(dir, &batch, &f.path)),
+                Action::MoveTo(dir) => {
+                    let base = if Some(f.dev) == main_dev {
+                        dir.clone()
+                    } else {
+                        let chosen = per_volume.entry(f.dev).or_insert_with(|| {
+                            let root = crate::paths::mount_root(&f.path);
+                            let cand = root.join("dupes-found");
+                            let same_drive = crate::paths::device_of(&cand) == Some(f.dev);
+                            if same_drive && crate::paths::writable(&cand) {
+                                Some(cand)
+                            } else {
+                                warnings.push(format!(
+                                    "{} is read-only for you, so its duplicates will be copied to {} (slower; each copy is verified before the original is removed).",
+                                    root.display(),
+                                    dir.display()
+                                ));
+                                None
+                            }
+                        });
+                        chosen.clone().unwrap_or_else(|| dir.clone())
+                    };
+                    let root = base.join(&batch);
+                    if !dest_roots.contains(&root) {
+                        dest_roots.push(root);
+                    }
+                    Some(move_destination(&base, &batch, &f.path))
+                }
                 _ => None,
             };
             ops.push(PlanOp {
@@ -158,11 +195,9 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
             });
         }
     }
-    if let Action::MoveTo(dir) = &action {
-        if ops.iter().any(|o| dir.join(&batch).starts_with(&o.src)) {
-            return Err("The dupes-found folder cannot be inside a file being moved.".into());
-        }
+    if ops.iter().any(|o| dest_roots.iter().any(|d| d.starts_with(&o.src))) {
+        return Err("The dupes-found folder cannot be inside a file being moved.".into());
     }
     let bytes = ops.iter().map(|o| o.size).sum();
-    Ok(Plan { action, batch, ops, bytes, warnings })
+    Ok(Plan { action, batch, ops, bytes, warnings, dest_roots })
 }

@@ -1069,6 +1069,13 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         return;
     }
     let (where_, undo_note) = match &plan.action {
+        Action::MoveTo(d) if plan.dest_roots.len() > 1 => (
+            format!(
+                "Each file is moved to a dupes-found folder on its own drive ({}), so nothing is copied between drives. Original folder layout is kept.",
+                plan.dest_roots.iter().map(|p| home_relative(p)).collect::<Vec<_>>().join(", ")
+            ),
+            "You can undo this from History.",
+        ),
         Action::MoveTo(d) => (format!("They will be moved to {}, keeping their original folder layout.", d.join(&plan.batch).display()), "You can undo this from History."),
         Action::Trash => ("They will be moved to the Trash.".to_string(), "You can undo this from History or restore from the Trash."),
         Action::Delete => ("They will be deleted permanently after a byte-for-byte check against the copy that stays.".to_string(), "This cannot be undone."),
@@ -1310,8 +1317,9 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                 };
                 let title = format!("{} {} files · {}", verb, b.ops_done, fmt_size(b.bytes as u64));
                 let mut subtitle = format!("{} · {}", fmt_time_s(b.created), b.state);
-                if let Some(d) = &b.dest {
-                    subtitle.push_str(&format!(" · {}", home_relative(std::path::Path::new(d))));
+                if !b.dirs.is_empty() {
+                    let dirs: Vec<String> = b.dirs.iter().map(|d| home_relative(std::path::Path::new(d))).collect();
+                    subtitle.push_str(&format!(" · {}", dirs.join(", ")));
                 }
                 let row = adw::ActionRow::builder().title(title).subtitle(glib::markup_escape_text(&subtitle).as_str()).build();
                 row.add_prefix(&gtk::Image::from_icon_name(match b.action.as_str() {
@@ -1328,7 +1336,7 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                     open_b.connect_clicked(move |_| open(std::path::Path::new(&d)));
                     row.add_suffix(&open_b);
                 }
-                let undoable = b.action != "delete" && matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone") && b.ops_done > 0;
+                let undoable = b.action != "delete" && matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone" | "partially emptied") && b.ops_done > 0;
                 if undoable {
                     let u = gtk::Button::with_label("Undo");
                     u.set_valign(gtk::Align::Center);
@@ -1389,4 +1397,98 @@ fn video_still(path: &std::path::Path, duration: f32) -> Option<PathBuf> {
         .ok()?
         .success();
     ok.then_some(out)
+}
+
+fn snooze_file() -> Option<PathBuf> {
+    deduper_core::paths::config_dir().map(|d| d.join("gui.json"))
+}
+
+fn snoozed_until() -> i64 {
+    snooze_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.split("\"empty_snooze_until\":").nth(1).map(|r| r.trim_matches(|c: char| !c.is_ascii_digit()).to_string()))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+fn snooze(days: i64) {
+    if let Some(p) = snooze_file() {
+        let until = glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(0) + days * 86400;
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, format!("{{\"empty_snooze_until\": {}}}\n", until));
+    }
+}
+
+/// At startup: offer to empty moved duplicates that have sat in dupes-found past the threshold.
+pub fn maybe_prompt_empty(app: &Rc<App>) {
+    let now = glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(0);
+    if snoozed_until() > now {
+        return;
+    }
+    let days = deduper_core::paths::stale_days();
+    let Ok(j) = Journal::open_default() else { return };
+    let stale = j.stale_batches(days);
+    if stale.is_empty() {
+        return;
+    }
+    let files: usize = stale.iter().map(|s| s.files).sum();
+    let bytes: u64 = stale.iter().map(|s| s.bytes).sum();
+    let d = adw::AlertDialog::new(
+        Some("Empty old duplicates?"),
+        Some(&format!(
+            "{} duplicate files ({}) moved more than {} days ago are still in dupes-found. The copies you kept are not affected. Emptying deletes these duplicates permanently, and only while the kept copy is still there.",
+            files,
+            fmt_size(bytes),
+            days
+        )),
+    );
+    d.add_response("later", "Remind Me Later");
+    d.add_response("show", "Show Folder");
+    d.add_response("empty", &format!("Empty {}", fmt_size(bytes)));
+    d.set_response_appearance("empty", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("later"));
+    d.set_close_response("later");
+    let first_dir = stale.iter().flat_map(|s| s.info.dirs.first().cloned()).next();
+    let ids: Vec<i64> = stale.iter().map(|s| s.info.id).collect();
+    let app2 = app.clone();
+    d.connect_response(None, move |_, resp| match resp {
+        "empty" => {
+            let ids = ids.clone();
+            let (tx, rx) = async_channel::bounded::<Result<(usize, u64, usize), String>>(1);
+            std::thread::spawn(move || {
+                let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| {
+                    let (mut n, mut b, mut kept) = (0, 0, 0);
+                    for id in ids {
+                        let (dn, db, k) = j.empty_batch(id).map_err(|e| e.to_string())?;
+                        n += dn;
+                        b += db;
+                        kept += k.len();
+                    }
+                    Ok((n, b, kept))
+                });
+                let _ = tx.send_blocking(r);
+            });
+            let app3 = app2.clone();
+            glib::spawn_future_local(async move {
+                if let Ok(r) = rx.recv().await {
+                    match r {
+                        Ok((n, b, 0)) => app3.toast(&format!("Emptied {} old duplicates · {} freed", n, fmt_size(b))),
+                        Ok((n, b, k)) => app3.toast(&format!("Emptied {} old duplicates ({} freed); kept {} whose original changed", n, fmt_size(b), k)),
+                        Err(e) => app3.toast(&format!("Could not empty dupes-found: {}", e)),
+                    }
+                    if let Some(f) = app3.hooks.history_refresh.get() {
+                        f();
+                    }
+                }
+            });
+        }
+        "show" => {
+            if let Some(dir) = &first_dir {
+                open(std::path::Path::new(dir));
+            }
+            snooze(1);
+        }
+        _ => snooze(7),
+    });
+    d.present(Some(&app.window));
 }

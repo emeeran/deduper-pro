@@ -263,6 +263,76 @@ def test_system_paths_refused():
     if p.returncode == 2:
         assert "system folder" in p.stderr, p.stderr
 
+def test_per_drive_moves_then_undo():
+    """A library on another filesystem gets its own dupes-found, so moves stay renames."""
+    # Needs a second filesystem: DEDUPER_E2E_VOL (an empty writable dir on another drive), or root to mount a tmpfs.
+    other = os.environ.get("DEDUPER_E2E_VOL")
+    mounted = False
+    if not other:
+        if os.geteuid() != 0:
+            print("      (skipped: set DEDUPER_E2E_VOL or run as root)"); return
+        other = tempfile.mkdtemp(prefix="deduper-e2e-vol-", dir="/mnt")
+        subprocess.run(["mount", "-t", "tmpfs", "tmpfs", other], check=True)
+        mounted = True
+    assert os.stat(other).st_dev != os.stat(HOME if os.path.exists(HOME) else WORK).st_dev, "DEDUPER_E2E_VOL is on the same drive"
+    fresh()
+    try:
+        lib2 = os.path.join(other, "lib")
+        shutil.copytree(f"{LIB}/Photos", f"{lib2}/Photos")
+        shutil.copytree(f"{LIB}/Backup", f"{lib2}/Backup")
+        before = snapshot(lib2)
+        p = sh("scan", lib2, LIB, "--mode", "exact", "--action", "move", check=1)
+        assert f"{other}/dupes-found" in p.stdout, p.stdout
+        sh("scan", lib2, LIB, "--mode", "exact", "--action", "move", "--execute", "-q", check=0)
+        vol_root = os.path.join(other, "dupes-found")
+        # Files from the other drive went to a dupes-found on that drive, not to HOME.
+        batch_dirs = os.listdir(vol_root)
+        assert len(batch_dirs) == 1, batch_dirs
+        man = [json.loads(l) for l in open(os.path.join(vol_root, batch_dirs[0], "MANIFEST.jsonl"))]
+        assert man and all(m["original"].startswith(other) for m in man), man
+        for m in man:
+            assert os.stat(m["moved_to"]).st_dev == os.stat(other).st_dev
+        home_root = os.path.join(HOME, "dupes-found")
+        if os.path.isdir(home_root):
+            for b in os.listdir(home_root):
+                for l in open(os.path.join(home_root, b, "MANIFEST.jsonl")):
+                    assert not json.loads(l)["original"].startswith(other)
+        sh("undo", check=0)
+        assert snapshot(lib2) == before, "undo did not restore the second drive"
+    finally:
+        if mounted:
+            subprocess.run(["umount", other]); os.rmdir(other)
+        else:
+            shutil.rmtree(os.path.join(other, "lib"), ignore_errors=True)
+            shutil.rmtree(os.path.join(other, "dupes-found"), ignore_errors=True)
+
+def test_empty_old_batches():
+    fresh()
+    sh("scan", LIB, "--ref", f"{LIB}/Protected", "--mode", "exact", "--action", "move", "--execute", "-q", check=0)
+    dest = os.path.join(HOME, "dupes-found")
+    batch = os.path.join(dest, os.listdir(dest)[0])
+    man = [json.loads(l) for l in open(os.path.join(batch, "MANIFEST.jsonl"))]
+    assert len(man) >= 3
+    # Not old yet: nothing to empty.
+    sh("empty-old", check=0)
+    old = {"DEDUPER_STALE_DAYS": "0"}
+    # Dry run lists the batch but changes nothing.
+    p = sh("empty-old", env_extra=old, check=1)
+    assert all(os.path.exists(m["moved_to"]) for m in man), "dry run deleted files"
+    # Break one keeper: delete it, and change another keeper's bytes.
+    os.remove(man[0]["keeper"])
+    with open(man[1]["keeper"], "ab") as f: f.write(b"changed")
+    p = sh("empty-old", "--execute", env_extra=old, check=3)
+    assert os.path.exists(man[0]["moved_to"]), "deleted a copy whose keeper is gone"
+    assert os.path.exists(man[1]["moved_to"]), "deleted a copy whose keeper changed"
+    for m in man[2:]:
+        assert not os.path.exists(m["moved_to"]), f"not emptied: {m['moved_to']}"
+    h = sh("history", check=0).stdout
+    assert "emptied" in h, h
+    # The kept copies are still undoable.
+    sh("undo", check=0)
+    assert os.path.exists(man[0]["original"]) and os.path.exists(man[1]["original"])
+
 # ---------------------------------------------------------------- runner
 
 def main():

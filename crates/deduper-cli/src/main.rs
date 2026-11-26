@@ -17,6 +17,9 @@ USAGE:
                                           Act on a saved report
   deduper undo [--last | <BATCH_ID>]      Undo an action batch
   deduper history                         List past action batches
+  deduper empty-old [--days N] [--execute]
+                                          Permanently delete moved duplicates older than N days
+                                          (default 30) from dupes-found; dry run unless --execute
 
 SCAN OPTIONS:
   --ref <PATH>         Protected folder: matched against, never changed (repeatable)
@@ -61,6 +64,7 @@ struct Args {
     keep: Option<String>,
     execute: bool,
     last: bool,
+    days: Option<i64>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -69,7 +73,7 @@ fn parse() -> Result<Args, String> {
     let mut a = Args {
         cmd, paths: vec![], refs: vec![], modes: None, min_size: None, excludes: vec![], hidden: false, no_cache: false,
         threads: None, json: None, quiet: false, action: None, to: None, similar: false, prefer: vec![], avoid: vec![],
-        keep: None, execute: false, last: false,
+        keep: None, execute: false, last: false, days: None,
     };
     while let Some(x) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{} needs a value", name));
@@ -91,6 +95,7 @@ fn parse() -> Result<Args, String> {
             "--keep" => a.keep = Some(val("--keep")?),
             "--execute" => a.execute = true,
             "--last" => a.last = true,
+            "--days" => a.days = Some(val("--days")?.parse().map_err(|_| "bad --days")?),
             "-h" | "--help" => return Err(HELP.into()),
             s if s.starts_with("--") => return Err(format!("unknown option {}\n\n{}", s, HELP)),
             _ => a.paths.push(x),
@@ -185,6 +190,9 @@ fn act(r: &ScanResult, a: &Args, action: Action) -> Result<i32, String> {
     }
     if !a.execute {
         println!("\nDRY RUN: {} (add --execute to run)", plan.summary());
+        if plan.dest_roots.len() > 1 {
+            println!("Duplicates stay on their own drive: {}", plan.dest_roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+        }
         for op in plan.ops.iter().take(50) {
             match &op.dst {
                 Some(d) => println!("  {} -> {}", op.src.display(), d.display()),
@@ -204,6 +212,16 @@ fn act(r: &ScanResult, a: &Args, action: Action) -> Result<i32, String> {
         eprintln!("  skipped {}: {}", p.display(), why);
     }
     Ok(if rep.skipped.is_empty() && rep.failed.is_empty() { 0 } else { 3 })
+}
+
+/// Remind about moved duplicates that have sat in dupes-found past the stale threshold.
+fn stale_hint(j: &Journal) {
+    let days = deduper_core::paths::stale_days();
+    let stale = j.stale_batches(days);
+    if !stale.is_empty() {
+        let total: u64 = stale.iter().map(|s| s.bytes).sum();
+        eprintln!("note: {} in dupes-found is older than {} days. Review and empty it with: deduper empty-old", fmt_size(total), days);
+    }
 }
 
 fn run() -> Result<i32, String> {
@@ -261,6 +279,11 @@ fn run() -> Result<i32, String> {
             }
             if a.json.as_deref() != Some("-") {
                 print_groups(&r, a.quiet);
+                if !a.quiet {
+                    if let Ok(j) = Journal::open_default() {
+                        stale_hint(&j);
+                    }
+                }
             }
             match action {
                 Some(act_) => act(&r, &a, act_),
@@ -287,11 +310,39 @@ fn run() -> Result<i32, String> {
             }
             Ok(if rep.skipped.is_empty() { 0 } else { 3 })
         }
+        "empty-old" => {
+            let mut j = Journal::open_default().map_err(|e| e.to_string())?;
+            let days = a.days.unwrap_or_else(deduper_core::paths::stale_days);
+            let stale = j.stale_batches(days);
+            if stale.is_empty() {
+                println!("Nothing in dupes-found is older than {} days.", days);
+                return Ok(0);
+            }
+            let total: u64 = stale.iter().map(|s| s.bytes).sum();
+            for s in &stale {
+                println!("  batch {:>4}  {:>5} files  {:>9}  {}", s.info.id, s.files, fmt_size(s.bytes), s.info.dirs.join(", "));
+            }
+            if !a.execute {
+                println!("\nDRY RUN: would permanently delete {} ({} batches older than {} days). Add --execute to empty them.", fmt_size(total), stale.len(), days);
+                return Ok(1);
+            }
+            let mut code = 0;
+            for s in &stale {
+                let (n, bytes, kept) = j.empty_batch(s.info.id).map_err(|e| e.to_string())?;
+                println!("Emptied batch {}: {} files, {} freed", s.info.id, n, fmt_size(bytes));
+                for (p, why) in kept {
+                    eprintln!("  kept {}: {}", p.display(), why);
+                    code = 3;
+                }
+            }
+            Ok(code)
+        }
         "history" => {
             let j = Journal::open_default().map_err(|e| e.to_string())?;
             for b in j.batches(50) {
-                println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, b.created, b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dest.unwrap_or_default());
+                println!("{:>5}  {}  {:<9} {:>4} files  {:>9}  {}  {}", b.id, b.created, b.action, b.ops_done, fmt_size(b.bytes as u64), b.state, b.dirs.join(", "));
             }
+            stale_hint(&j);
             Ok(0)
         }
         "-h" | "--help" | "help" => {
