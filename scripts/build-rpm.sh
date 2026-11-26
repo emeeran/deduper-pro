@@ -10,7 +10,7 @@ install -Dm644 README.md "$STAGE/usr/share/doc/deduper/README.md"
 install -Dm644 LICENSE "$STAGE/usr/share/doc/deduper/copyright"
 mkdir -p target/rpm
 (cd "$STAGE" && find usr -type f ! -path usr/share/doc/deduper/copyright | sed 's|^|/|') > "$WORK/files.list"
-rpmbuild -bb packaging/rpm/deduper.spec \
+rpmbuild --quiet -bb packaging/rpm/deduper.spec \
   --define "_topdir $WORK/rpmbuild" --define "deduper_version $VERSION" --define "stage $STAGE" --define "filelist $WORK/files.list" \
   --define "_build_id_links none" --define "__strip /bin/true" >/dev/null
 cp "$WORK"/rpmbuild/RPMS/*/deduper-"$VERSION"-1*.rpm target/rpm/
