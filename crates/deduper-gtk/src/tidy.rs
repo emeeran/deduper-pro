@@ -29,19 +29,23 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     sub.add_css_class("step-sub");
 
     let kinds = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_hexpand(true);
+    flow.set_max_children_per_line(3);
+    flow.set_column_spacing(12);
+    kinds.append(&flow);
     let k_dirs = gtk::CheckButton::with_label("Empty folders");
     let k_files = gtk::CheckButton::with_label("Empty files");
     let k_links = gtk::CheckButton::with_label("Broken links");
     for k in [&k_dirs, &k_files, &k_links] {
         k.set_active(true);
-        kinds.append(k);
+        flow.append(k);
     }
     let find_b = gtk::Button::with_label("Find");
     find_b.add_css_class("suggested-action");
     find_b.add_css_class("pill");
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    kinds.append(&spacer);
+    find_b.set_valign(gtk::Align::Center);
     kinds.append(&find_b);
 
     let status = gtk::Label::new(Some("Nothing searched yet."));

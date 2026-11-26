@@ -145,9 +145,6 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     cache.preload(&files);
 
     // 2. Exact pipeline (also used to annotate byte-identical members of similar groups).
-    let ex = exact::find_exact(&files, &cache, cancel, &mut result.stats, progress, opts.disk_order);
-    if opts.threads == Some(2) && opts.disk_order {
-        result.notes.push("Spinning disk detected: files were read in on-disk order with two readers.".into());
     }
     if walker_placeholders > 0 {
         result.notes.push(format!("{} online-only cloud files were skipped (not downloaded).", walker_placeholders));

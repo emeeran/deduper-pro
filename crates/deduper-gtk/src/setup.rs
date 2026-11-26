@@ -213,6 +213,8 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     let note = gtk::Label::new(Some("Scanning only reads files. Nothing is changed until you review the results and confirm."));
     note.add_css_class("dim-label");
     note.add_css_class("caption");
+    note.set_wrap(true);
+    note.set_justify(gtk::Justification::Center);
     page.append(&start);
     page.append(&note);
 
@@ -456,7 +458,9 @@ pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
     let stage = gtk::Label::new(Some("Finding files"));
     stage.add_css_class("title-4");
     let bar = gtk::ProgressBar::new();
-    bar.set_width_request(420);
+    bar.set_width_request(240);
+    bar.set_hexpand(true);
+    bar.set_halign(gtk::Align::Fill);
     bar.set_halign(gtk::Align::Center);
     let detail = gtk::Label::new(Some(""));
     detail.add_css_class("dim-label");
@@ -464,6 +468,8 @@ pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
     let steps = gtk::Label::new(Some("Find files  ›  Group by size  ›  Quick fingerprint  ›  Full hash  ›  Similarity  ›  Results"));
     steps.add_css_class("dim-label");
     steps.add_css_class("caption");
+    steps.set_wrap(true);
+    steps.set_justify(gtk::Justification::Center);
     let cancel = gtk::Button::with_label("Cancel");
     cancel.add_css_class("pill");
     cancel.set_halign(gtk::Align::Center);

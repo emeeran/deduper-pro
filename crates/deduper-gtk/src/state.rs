@@ -163,6 +163,8 @@ pub struct Hooks {
     pub select_mode: OnceCell<Box<dyn Fn(ScanMode)>>,
     /// Results re-run auto select after the keeper rules changed.
     pub rules_changed: OnceCell<Box<dyn Fn()>>,
+    /// Called with true when the window gets narrow (phone, tiled half) and false when wide.
+    pub narrow: RefCell<Vec<Box<dyn Fn(bool)>>>,
 }
 
 pub struct App {

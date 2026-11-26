@@ -385,6 +385,12 @@ fn build_window(app: &adw::Application) -> Rc<App> {
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
     bp.add_setter(&side_toggle, "visible", Some(&true.to_value()));
+    {
+        let a = app_state.clone();
+        bp.connect_apply(move |_| a.hooks.narrow.borrow().iter().for_each(|f| f(true)));
+        let a = app_state.clone();
+        bp.connect_unapply(move |_| a.hooks.narrow.borrow().iter().for_each(|f| f(false)));
+    }
     window.add_breakpoint(bp);
     toasts.set_child(Some(&split));
 
@@ -405,6 +411,27 @@ fn build_window(app: &adw::Application) -> Rc<App> {
         });
     }
 
+    if std::env::var_os("DEDUPER_MEASURE").is_some() {
+        fn dump(w: &gtk::Widget, depth: usize) {
+            let (min, _, _, _) = w.measure(gtk::Orientation::Horizontal, -1);
+            if min > 330 && depth < 30 {
+                eprintln!("{}{} min={}", "  ".repeat(depth), w.type_().name(), min);
+                let mut c = w.first_child();
+                while let Some(ch) = c {
+                    dump(&ch, depth + 1);
+                    c = ch.next_sibling();
+                }
+            }
+        }
+        let st = stack.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            let mut c = st.first_child();
+            while let Some(ch) = c {
+                dump(&ch, 0);
+                c = ch.next_sibling();
+            }
+        });
+    }
     // Debug hook for screenshots: DEDUPER_AUTOSCAN=path1:path2 starts a scan right away.
     if let Ok(paths) = std::env::var("DEDUPER_AUTOSCAN") {
         let mode = std::env::var("DEDUPER_MODE").ok().and_then(|m| m.parse::<usize>().ok()).unwrap_or(0);

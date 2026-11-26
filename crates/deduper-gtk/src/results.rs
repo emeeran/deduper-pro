@@ -255,7 +255,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     search.set_placeholder_text(Some("Filter by path"));
     search.set_hexpand(true);
     search.set_halign(gtk::Align::End);
-    search.set_width_chars(24);
+    search.set_width_chars(12);
 
     // List.
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -277,8 +277,10 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     let fix_btn = gtk::Button::with_label("Fix Duplicates");
     fix_btn.add_css_class("suggested-action");
     fix_btn.add_css_class("pill");
+    let dest_wrap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    dest_wrap.append(&dest_btn);
     action_bar.pack_start(&action_dd);
-    action_bar.pack_start(&dest_btn);
+    action_bar.pack_start(&dest_wrap);
     action_bar.set_center_widget(Some(&summary));
     action_bar.pack_end(&fix_btn);
 
@@ -448,7 +450,11 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     views.append(&grid_t);
     tools.append(&views);
     tools.append(&export_button(app));
-    outer.append(&tools);
+    // On a narrow window the toolbar scrolls sideways instead of forcing the window wider.
+    let tools_scroll = gtk::ScrolledWindow::builder().child(&tools).vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::External).build();
+    tools_scroll.set_propagate_natural_width(false);
+    tools_scroll.set_min_content_width(0);
+    outer.append(&tools_scroll);
 
     // Columns.
     add_check_column(app, &ui, &cv);
@@ -485,6 +491,15 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
     paned.set_start_child(Some(&ui.view_stack));
     paned.set_end_child(Some(&ui.preview.root));
+    {
+        // Narrow windows drop the preview pane, the destination button and the summary text.
+        let (pv, dw, sm) = (ui.preview.root.clone(), dest_wrap.clone(), summary.clone());
+        app.hooks.narrow.borrow_mut().push(Box::new(move |narrow| {
+            pv.set_visible(!narrow);
+            dw.set_visible(!narrow);
+            sm.set_visible(!narrow);
+        }));
+    }
     paned.set_resize_end_child(false);
     paned.set_shrink_end_child(false);
     paned.set_wide_handle(true);
