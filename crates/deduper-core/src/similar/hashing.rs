@@ -177,7 +177,8 @@ mod tests {
     }
     #[test]
     fn phash_stable_on_brightness() {
-        let img: Vec<u8> = (0..1024).map(|i| ((i % 32) * 6 + (i / 32) * 2) as u8).collect();
+        // Textured test image (a smooth gradient has near-zero AC terms and is a poor test).
+        let img: Vec<u8> = (0..1024u32).map(|i| ((i.wrapping_mul(2654435761) >> 24) % 200) as u8).collect();
         let brighter: Vec<u8> = img.iter().map(|v| v.saturating_add(20)).collect();
         assert!(hamming(phash_32(&img), phash_32(&brighter)) <= 2);
     }

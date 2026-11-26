@@ -1,0 +1,1286 @@
+//! Step 3: review groups, auto-select, preview, and fix. Plus the History page.
+use crate::state::App;
+use crate::util::{fmt_time_ns, fmt_time_s, home_relative, open, reveal};
+use adw::prelude::*;
+use deduper_core::exec::{self, Journal};
+use deduper_core::plan::{build_plan, Action, Plan};
+use deduper_core::rules::{auto_select, default_rules, set_keeper, Rule, Selection};
+use deduper_core::{fmt_size, Category, FileEntry, MatchKind, ScanResult};
+use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    /// (group index, display number)
+    Header(usize, usize),
+    /// (group index, file index, position in visible group for shading)
+    File(usize, usize),
+}
+
+struct Ui {
+    store: gio::ListStore,
+    rows: RefCell<Vec<Row>>,
+    /// group index -> (first row, row count)
+    ranges: RefCell<std::collections::HashMap<usize, (u32, u32)>>,
+    /// Display number of each group (odd/even shading).
+    shade: RefCell<std::collections::HashMap<usize, bool>>,
+    updating: Cell<bool>,
+    summary: gtk::Label,
+    hero: gtk::Label,
+    hero_sub: gtk::Label,
+    fix_btn: gtk::Button,
+    body_stack: gtk::Stack,
+    preview: Preview,
+    _selection: gtk::SingleSelection,
+    similar_check: gtk::CheckButton,
+    /// Undo snapshot of the last action: (batch id, result, selection).
+    snapshot: RefCell<Option<(i64, Rc<ScanResult>, Selection)>>,
+}
+
+struct Preview {
+    root: gtk::Box,
+    media: gtk::Box,
+    name: gtk::Label,
+    facts: gtk::ListBox,
+    keep_btn: gtk::Button,
+    open_btn: gtk::Button,
+    reveal_btn: gtk::Button,
+    current: Cell<Option<(usize, usize)>>,
+}
+
+fn row_of(item: &glib::Object) -> Option<Row> {
+    item.downcast_ref::<glib::BoxedAnyObject>().map(|b| *b.borrow::<Row>())
+}
+
+fn category_icon(c: Category) -> &'static str {
+    match c {
+        Category::Photo => "image-x-generic-symbolic",
+        Category::Video => "video-x-generic-symbolic",
+        Category::Music => "audio-x-generic-symbolic",
+        Category::Ebook => "accessories-dictionary-symbolic",
+        Category::Document => "x-office-document-symbolic",
+        Category::Other => "text-x-generic-symbolic",
+    }
+}
+
+fn details(f: &FileEntry) -> String {
+    let m = &f.media;
+    let mut parts = Vec::new();
+    if let (Some(w), Some(h)) = (m.width, m.height) {
+        if w > 0 {
+            parts.push(format!("{}×{}", w, h));
+        }
+    }
+    if let Some(d) = m.duration_s {
+        if d > 0.0 {
+            let s = d.round() as u64;
+            parts.push(format!("{}:{:02}", s / 60, s % 60));
+        }
+    }
+    if let Some(b) = m.bitrate_kbps {
+        if b > 0 {
+            parts.push(format!("{} kbps", b));
+        }
+    }
+    if m.lossless == Some(true) && f.category == Category::Music {
+        parts.push("lossless".into());
+    }
+    parts.join(" · ")
+}
+
+/// Mark the cell (the widget's parent) with the group's shading class.
+fn shade(w: &impl IsA<gtk::Widget>, odd: bool) {
+    if let Some(p) = w.parent() {
+        p.remove_css_class(if odd { "group-b" } else { "group-a" });
+        p.add_css_class(if odd { "group-a" } else { "group-b" });
+    }
+}
+
+impl Ui {
+    fn rebuild(&self, app: &App) {
+        let s = app.state.borrow();
+        let mut rows = Vec::new();
+        let mut ranges = std::collections::HashMap::new();
+        let mut shades = std::collections::HashMap::new();
+        if let Some(r) = &s.result {
+            let q = s.search.to_lowercase();
+            let mut n = 0;
+            for (gi, g) in r.groups.iter().enumerate() {
+                if let Some(c) = s.filter {
+                    if g.category != c && !(c == Category::Document && g.category == Category::Ebook && false) {
+                        continue;
+                    }
+                }
+                if !q.is_empty() && !g.members.iter().any(|&m| r.files[m].path.to_string_lossy().to_lowercase().contains(&q)) {
+                    continue;
+                }
+                n += 1;
+                let start = rows.len() as u32;
+                rows.push(Row::Header(gi, n));
+                for &m in &g.members {
+                    rows.push(Row::File(gi, m));
+                }
+                ranges.insert(gi, (start, rows.len() as u32 - start));
+                shades.insert(gi, n % 2 == 1);
+            }
+        }
+        drop(s);
+        let objs: Vec<glib::BoxedAnyObject> = rows.iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
+        *self.rows.borrow_mut() = rows;
+        *self.ranges.borrow_mut() = ranges;
+        *self.shade.borrow_mut() = shades;
+        self.store.remove_all();
+        self.store.extend_from_slice(&objs);
+        self.update_summary(app);
+    }
+
+    fn refresh_group(&self, gi: usize) {
+        if let Some(&(start, n)) = self.ranges.borrow().get(&gi) {
+            self.store.items_changed(start, n, n);
+        }
+    }
+
+    fn update_summary(&self, app: &App) {
+        let s = app.state.borrow();
+        let Some(r) = &s.result else { return };
+        let count = s.sel.marked_count();
+        let bytes = s.sel.marked_bytes(r);
+        self.summary.set_text(&if count == 0 { "No files selected".to_string() } else { format!("{} files selected · {}", count, fmt_size(bytes)) });
+        self.fix_btn.set_sensitive(count > 0);
+        let dupes: usize = r.groups.iter().map(|g| g.members.len() - 1).sum();
+        if r.groups.is_empty() {
+            self.body_stack.set_visible_child_name("empty");
+        } else {
+            self.body_stack.set_visible_child_name("list");
+        }
+        self.hero.set_text(&format!("{} can be freed", fmt_size(r.reclaimable())));
+        let similar = r.groups.iter().filter(|g| g.kind == MatchKind::Similar).count();
+        let mut sub = format!(
+            "{} duplicate files in {} groups · {} files scanned in {:.1}s",
+            dupes,
+            r.groups.len(),
+            r.stats.files_seen,
+            r.stats.elapsed_ms as f64 / 1000.0
+        );
+        if similar > 0 {
+            sub.push_str(&format!(" · {} similar groups need your review", similar));
+        }
+        if !r.errors.is_empty() {
+            sub.push_str(&format!(" · {} files could not be read", r.errors.len()));
+        }
+        self.hero_sub.set_text(&sub);
+    }
+}
+
+pub fn build(app: &Rc<App>) -> gtk::Widget {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+
+    // Header with the headline number.
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    head.set_margin_top(16);
+    head.set_margin_start(24);
+    head.set_margin_end(24);
+    head.set_margin_bottom(8);
+    let step = gtk::Label::new(Some("STEP 3 OF 3 · REVIEW AND FIX"));
+    step.set_xalign(0.0);
+    step.add_css_class("caption-heading");
+    step.add_css_class("accent");
+    let hero = gtk::Label::new(None);
+    hero.set_xalign(0.0);
+    hero.add_css_class("hero-number");
+    let hero_sub = gtk::Label::new(None);
+    hero_sub.set_xalign(0.0);
+    hero_sub.set_wrap(true);
+    hero_sub.add_css_class("dim-label");
+    head.append(&step);
+    head.append(&hero);
+    head.append(&hero_sub);
+    outer.append(&head);
+
+    // Toolbar: auto select, select none, type filter, search.
+    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tools.set_margin_start(24);
+    tools.set_margin_end(24);
+    tools.set_margin_bottom(8);
+    let auto_btn = gtk::MenuButton::new();
+    auto_btn.set_child(Some(&adw::ButtonContent::builder().icon_name("object-select-symbolic").label("Auto Select").build()));
+    auto_btn.add_css_class("suggested-action");
+    let pop_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    pop_box.set_margin_top(6);
+    pop_box.set_margin_bottom(6);
+    pop_box.set_margin_start(6);
+    pop_box.set_margin_end(6);
+    let pop_title = gtk::Label::new(Some("Keep one copy per group:"));
+    pop_title.add_css_class("heading");
+    pop_title.set_xalign(0.0);
+    pop_title.set_margin_bottom(4);
+    pop_box.append(&pop_title);
+    let similar_check = gtk::CheckButton::with_label("Also select in similar groups");
+    let popover = gtk::Popover::new();
+    let none_btn = gtk::Button::with_label("Select None");
+    let filter = gtk::DropDown::from_strings(&["All types", "Documents", "Ebooks", "Photos", "Videos", "Music", "Other"]);
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Filter by path"));
+    search.set_hexpand(true);
+    search.set_halign(gtk::Align::End);
+    search.set_width_chars(24);
+
+    // List.
+    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let selection = gtk::SingleSelection::new(Some(store.clone()));
+    selection.set_autoselect(false);
+    let cv = gtk::ColumnView::new(Some(selection.clone()));
+    cv.set_show_row_separators(false);
+    cv.set_reorderable(false);
+    cv.add_css_class("data-table");
+
+    // Bottom action bar.
+    let action_bar = gtk::ActionBar::new();
+    let action_dd = gtk::DropDown::from_strings(&["Move to dupes-found folder", "Move to Trash", "Delete permanently", "Replace with hardlinks"]);
+    action_dd.set_tooltip_text(Some("What to do with the selected files"));
+    let dest_btn = gtk::Button::new();
+    dest_btn.add_css_class("flat");
+    let summary = gtk::Label::new(None);
+    summary.add_css_class("action-bar-summary");
+    let fix_btn = gtk::Button::with_label("Fix Duplicates");
+    fix_btn.add_css_class("suggested-action");
+    fix_btn.add_css_class("pill");
+    action_bar.pack_start(&action_dd);
+    action_bar.pack_start(&dest_btn);
+    action_bar.set_center_widget(Some(&summary));
+    action_bar.pack_end(&fix_btn);
+
+    // Preview pane.
+    let preview = build_preview();
+
+    let body_stack = gtk::Stack::new();
+    let ui = Rc::new(Ui {
+        store: store.clone(),
+        rows: RefCell::new(vec![]),
+        ranges: RefCell::new(Default::default()),
+        shade: RefCell::new(Default::default()),
+        updating: Cell::new(false),
+        summary: summary.clone(),
+        hero,
+        hero_sub,
+        fix_btn: fix_btn.clone(),
+        body_stack: body_stack.clone(),
+        preview,
+        _selection: selection.clone(),
+        similar_check: similar_check.clone(),
+        snapshot: RefCell::new(None),
+    });
+
+    // Auto select menu entries.
+    let entries: Vec<(&str, Option<Rule>)> = vec![
+        ("Recommended (quality, then oldest)", None),
+        ("Keep the oldest", Some(Rule::Oldest)),
+        ("Keep the newest", Some(Rule::Newest)),
+        ("Keep the shortest path", Some(Rule::ShortestPath)),
+        ("Keep the highest quality", Some(Rule::HighestQuality)),
+        ("Keep the largest file", Some(Rule::Largest)),
+    ];
+    for (label, rule) in entries {
+        let b = gtk::Button::with_label(label);
+        b.add_css_class("flat");
+        if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        let pop = popover.clone();
+        b.connect_clicked(move |_| {
+            let mut rules = default_rules();
+            if let Some(r) = &rule {
+                rules.insert(0, r.clone());
+            }
+            apply_rules(&app2, &ui2, rules);
+            pop.popdown();
+        });
+        pop_box.append(&b);
+    }
+    let folder_btn = gtk::Button::with_label("Keep files in a folder…");
+    folder_btn.add_css_class("flat");
+    if let Some(l) = folder_btn.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(0.0);
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        let pop = popover.clone();
+        folder_btn.connect_clicked(move |_| {
+            pop.popdown();
+            let dlg = gtk::FileDialog::builder().title("Prefer keeping files in this folder").modal(true).build();
+            let app3 = app2.clone();
+            let ui3 = ui2.clone();
+            dlg.select_folder(Some(&app2.window), gio::Cancellable::NONE, move |res| {
+                if let Ok(f) = res {
+                    if let Some(p) = f.path() {
+                        let mut rules = default_rules();
+                        rules.insert(0, Rule::PreferPath(p.to_string_lossy().into_owned()));
+                        apply_rules(&app3, &ui3, rules);
+                    }
+                }
+            });
+        });
+    }
+    pop_box.append(&folder_btn);
+    pop_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    pop_box.append(&similar_check);
+    let sim_note = gtk::Label::new(Some("Similar files are not identical. Check the preview first."));
+    sim_note.add_css_class("caption");
+    sim_note.add_css_class("dim-label");
+    sim_note.set_wrap(true);
+    sim_note.set_max_width_chars(30);
+    sim_note.set_xalign(0.0);
+    pop_box.append(&sim_note);
+    popover.set_child(Some(&pop_box));
+    auto_btn.set_popover(Some(&popover));
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        similar_check.connect_toggled(move |c| {
+            app2.state.borrow_mut().include_similar = c.is_active();
+            let rules = app2.state.borrow().rules.clone();
+            apply_rules(&app2, &ui2, rules);
+        });
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        none_btn.connect_clicked(move |_| {
+            {
+                let mut s = app2.state.borrow_mut();
+                s.sel.marked.iter_mut().for_each(|m| *m = false);
+            }
+            ui2.store.items_changed(0, ui2.store.n_items(), ui2.store.n_items());
+            ui2.update_summary(&app2);
+        });
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        filter.connect_selected_notify(move |d| {
+            app2.state.borrow_mut().filter = match d.selected() {
+                1 => Some(Category::Document),
+                2 => Some(Category::Ebook),
+                3 => Some(Category::Photo),
+                4 => Some(Category::Video),
+                5 => Some(Category::Music),
+                6 => Some(Category::Other),
+                _ => None,
+            };
+            ui2.rebuild(&app2);
+        });
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        search.connect_search_changed(move |e| {
+            app2.state.borrow_mut().search = e.text().to_string();
+            ui2.rebuild(&app2);
+        });
+    }
+    tools.append(&auto_btn);
+    tools.append(&none_btn);
+    tools.append(&filter);
+    tools.append(&search);
+    outer.append(&tools);
+
+    // Columns.
+    add_check_column(app, &ui, &cv);
+    add_text_column(app, &ui, &cv, "File", true, 0);
+    add_text_column(app, &ui, &cv, "Size", false, 2);
+    add_text_column(app, &ui, &cv, "Modified", false, 3);
+    add_text_column(app, &ui, &cv, "Details", false, 4);
+
+    let scroll = gtk::ScrolledWindow::builder().child(&cv).vexpand(true).hexpand(true).build();
+    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    paned.set_start_child(Some(&scroll));
+    paned.set_end_child(Some(&ui.preview.root));
+    paned.set_resize_end_child(false);
+    paned.set_shrink_end_child(false);
+    paned.set_wide_handle(true);
+
+    let empty = adw::StatusPage::builder()
+        .icon_name("emblem-ok-symbolic")
+        .title("No duplicates found")
+        .description("Every file in these folders is unique for this scan type. Try a different scan type or add more folders.")
+        .build();
+    body_stack.add_named(&paned, Some("list"));
+    body_stack.add_named(&empty, Some("empty"));
+    body_stack.set_vexpand(true);
+    outer.append(&body_stack);
+    outer.append(&action_bar);
+
+    // Preview follows the selected row.
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        selection.connect_selected_item_notify(move |sel| {
+            if let Some(Row::File(g, f)) = sel.selected_item().and_then(|o| row_of(&o)) {
+                show_preview(&app2, &ui2, g, f);
+            } else if let Some(Row::Header(g, _)) = sel.selected_item().and_then(|o| row_of(&o)) {
+                let k = app2.state.borrow().sel.keeper.get(g).copied();
+                if let Some(k) = k {
+                    show_preview(&app2, &ui2, g, k);
+                }
+            }
+        });
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        ui.preview.keep_btn.connect_clicked(move |_| {
+            if let Some((g, f)) = ui2.preview.current.get() {
+                {
+                    let mut s = app2.state.borrow_mut();
+                    let Some(r) = s.result.clone() else { return };
+                    if r.files[f].reference {
+                        // Protected files are always kept; nothing to change.
+                    }
+                    let remark = s.sel.marked.iter().enumerate().any(|(i, m)| *m && r.groups[g].members.contains(&i));
+                    set_keeper(&r, &mut s.sel, g, f, remark);
+                }
+                ui2.refresh_group(g);
+                ui2.update_summary(&app2);
+                show_preview(&app2, &ui2, g, f);
+            }
+        });
+    }
+
+    // Action and destination.
+    let update_dest = {
+        let app2 = app.clone();
+        let dest_btn = dest_btn.clone();
+        let fix_btn = fix_btn.clone();
+        Rc::new(move || {
+            let s = app2.state.borrow();
+            dest_btn.set_visible(s.action == 0);
+            dest_btn.set_child(Some(&adw::ButtonContent::builder().icon_name("folder-symbolic").label(home_relative(&s.dest)).build()));
+            dest_btn.set_tooltip_text(Some("Folder that receives moved duplicates. Click to change."));
+            if s.action == 2 {
+                fix_btn.remove_css_class("suggested-action");
+                fix_btn.add_css_class("destructive-action");
+            } else {
+                fix_btn.remove_css_class("destructive-action");
+                fix_btn.add_css_class("suggested-action");
+            }
+        })
+    };
+    update_dest();
+    {
+        let app2 = app.clone();
+        let u = update_dest.clone();
+        action_dd.connect_selected_notify(move |d| {
+            app2.state.borrow_mut().action = d.selected();
+            u();
+        });
+    }
+    {
+        let app2 = app.clone();
+        let u = update_dest.clone();
+        dest_btn.connect_clicked(move |_| {
+            let dlg = gtk::FileDialog::builder().title("Move duplicates to").modal(true).build();
+            let app3 = app2.clone();
+            let u2 = u.clone();
+            dlg.select_folder(Some(&app2.window), gio::Cancellable::NONE, move |res| {
+                if let Ok(f) = res {
+                    if let Some(p) = f.path() {
+                        app3.state.borrow_mut().dest = p;
+                        u2();
+                    }
+                }
+            });
+        });
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        fix_btn.connect_clicked(move |_| confirm_fix(&app2, &ui2));
+    }
+
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        let _ = app.hooks.results_ready.set(Box::new(move || {
+            ui2.updating.set(true);
+            let inc = app2.state.borrow().include_similar;
+            ui2.similar_check.set_active(inc);
+            ui2.updating.set(false);
+            ui2.rebuild(&app2);
+            clear_preview(&ui2);
+            // Notes (missing optional tools, cancelled scan) are shown once.
+            let notes = app2.state.borrow().result.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
+            for n in notes {
+                app2.toast(&n);
+            }
+        }));
+    }
+    outer.upcast()
+}
+
+fn apply_rules(app: &Rc<App>, ui: &Rc<Ui>, rules: Vec<Rule>) {
+    {
+        let mut s = app.state.borrow_mut();
+        let Some(r) = s.result.clone() else { return };
+        s.sel = auto_select(&r, &rules, s.include_similar);
+        s.rules = rules;
+    }
+    ui.store.items_changed(0, ui.store.n_items(), ui.store.n_items());
+    ui.update_summary(app);
+    if let Some((g, f)) = ui.preview.current.get() {
+        show_preview(app, ui, g, f);
+    }
+}
+
+fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
+    let factory = gtk::SignalListItemFactory::new();
+    {
+        let app = app.clone();
+        let ui = ui.clone();
+        factory.connect_setup(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            let b = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let check = gtk::CheckButton::new();
+            let badge = gtk::Label::new(None);
+            b.append(&check);
+            b.append(&badge);
+            item.set_child(Some(&b));
+            let app = app.clone();
+            let ui = ui.clone();
+            let item_weak = item.downgrade();
+            check.connect_toggled(move |c| {
+                if ui.updating.get() {
+                    return;
+                }
+                let Some(item) = item_weak.upgrade() else { return };
+                let Some(Row::File(g, f)) = item.item().and_then(|o| row_of(&o)) else { return };
+                toggle_file(&app, &ui, c, g, f);
+            });
+        });
+    }
+    {
+        let app = app.clone();
+        let ui = ui.clone();
+        factory.connect_bind(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            let b = item.child().and_downcast::<gtk::Box>().unwrap();
+            let check = b.first_child().and_downcast::<gtk::CheckButton>().unwrap();
+            let badge = check.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let Some(row) = item.item().and_then(|o| row_of(&o)) else { return };
+            let s = app.state.borrow();
+            let Some(r) = &s.result else { return };
+            ui.updating.set(true);
+            for c in ["keeper-badge", "protected-badge"] {
+                badge.remove_css_class(c);
+            }
+            match row {
+                Row::Header(g, _) => {
+                    check.set_visible(false);
+                    badge.set_text("");
+                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                }
+                Row::File(g, f) => {
+                    let file = &r.files[f];
+                    check.set_visible(true);
+                    check.set_active(s.sel.marked[f]);
+                    check.set_sensitive(!file.reference);
+                    if file.reference {
+                        badge.set_text("PROTECTED");
+                        badge.add_css_class("protected-badge");
+                    } else if s.sel.keeper.get(g) == Some(&f) {
+                        badge.set_text("KEEP");
+                        badge.add_css_class("keeper-badge");
+                    } else {
+                        badge.set_text("");
+                    }
+                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                }
+            }
+            ui.updating.set(false);
+        });
+    }
+    let col = gtk::ColumnViewColumn::new(Some(""), Some(factory));
+    col.set_fixed_width(116);
+    cv.append_column(&col);
+}
+
+fn toggle_file(app: &Rc<App>, ui: &Rc<Ui>, c: &gtk::CheckButton, g: usize, f: usize) {
+    let checked = c.is_active();
+    let mut keeper_changed = false;
+    let refuse: Option<&str> = {
+        let mut s = app.state.borrow_mut();
+        let Some(r) = s.result.clone() else { return };
+        if checked {
+            let group = &r.groups[g];
+            let others_unmarked: Vec<usize> = group.members.iter().copied().filter(|&m| m != f && !s.sel.marked[m]).collect();
+            if r.files[f].reference {
+                Some("Files in protected folders are never changed.")
+            } else if others_unmarked.is_empty() {
+                Some("Each group keeps at least one copy. Unmark another file first.")
+            } else {
+                if s.sel.keeper[g] == f {
+                    // Hand the keeper role to the best remaining unmarked file.
+                    let mut sub = group.clone();
+                    sub.members = others_unmarked;
+                    s.sel.keeper[g] = deduper_core::rules::choose_keeper(&sub, &r.files, &s.rules);
+                    keeper_changed = true;
+                }
+                s.sel.marked[f] = true;
+                None
+            }
+        } else {
+            s.sel.marked[f] = false;
+            None
+        }
+    };
+    if let Some(msg) = refuse {
+        ui.updating.set(true);
+        c.set_active(false);
+        ui.updating.set(false);
+        app.toast(msg);
+        return;
+    }
+    if keeper_changed {
+        // Defer: rebinding rows while this toggle is still being emitted would re-enter it.
+        let ui2 = ui.clone();
+        glib::idle_add_local_once(move || ui2.refresh_group(g));
+    }
+    ui.update_summary(app);
+}
+
+fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str, expand: bool, which: u8) {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, obj| {
+        let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if which == 0 {
+            let img = gtk::Image::new();
+            b.append(&img);
+        }
+        let l = gtk::Label::new(None);
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        if which == 2 {
+            l.add_css_class("numeric");
+        }
+        if which == 0 {
+            // Name on top, folder underneath.
+            let v = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            v.set_hexpand(true);
+            let sub = gtk::Label::new(None);
+            sub.set_xalign(0.0);
+            sub.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+            sub.add_css_class("caption");
+            sub.add_css_class("dim-label");
+            v.append(&l);
+            v.append(&sub);
+            b.append(&v);
+        } else {
+            b.append(&l);
+        }
+        item.set_child(Some(&b));
+    });
+    {
+        let app = app.clone();
+        let ui = ui.clone();
+        factory.connect_bind(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            let b = item.child().and_downcast::<gtk::Box>().unwrap();
+            let (l, sub) = if which == 0 {
+                let v = b.last_child().and_downcast::<gtk::Box>().unwrap();
+                let l = v.first_child().and_downcast::<gtk::Label>().unwrap();
+                let sub = l.next_sibling().and_downcast::<gtk::Label>();
+                (l, sub)
+            } else {
+                (b.last_child().and_downcast::<gtk::Label>().unwrap(), None)
+            };
+            let img = if which == 0 { b.first_child().and_downcast::<gtk::Image>() } else { None };
+            let Some(row) = item.item().and_then(|o| row_of(&o)) else { return };
+            let s = app.state.borrow();
+            let Some(r) = &s.result else { return };
+            for c in ["group-header", "similar-badge", "dim-label"] {
+                l.remove_css_class(c);
+            }
+            l.set_tooltip_text(None);
+            match row {
+                Row::Header(g, n) => {
+                    let grp = &r.groups[g];
+                    let text = match which {
+                        0 => format!("Group {} · {} files · {}", n, grp.members.len(), grp.category.label()),
+                        2 => {
+                            let max = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
+                            format!("{} extra", fmt_size(grp.size_total(&r.files) - max))
+                        }
+                        4 => match grp.kind {
+                            MatchKind::Exact => "Identical".into(),
+                            MatchKind::Similar => format!("Similar {}% · {}", grp.score, grp.detector),
+                        },
+                        _ => String::new(),
+                    };
+                    l.set_text(&text);
+                    if let Some(sub) = &sub {
+                        sub.set_visible(false);
+                    }
+                    l.add_css_class("group-header");
+                    if which == 4 && grp.kind == MatchKind::Similar {
+                        l.add_css_class("similar-badge");
+                    }
+                    if let Some(img) = &img {
+                        img.set_icon_name(Some(category_icon(grp.category)));
+                    }
+                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                }
+                Row::File(g, f) => {
+                    let file = &r.files[f];
+                    let text = match which {
+                        0 => file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        1 => file.path.parent().map(home_relative).unwrap_or_default(),
+                        2 => fmt_size(file.size),
+                        3 => fmt_time_ns(file.mtime_ns).split(' ').next().unwrap_or_default().to_string(),
+                        _ => {
+                            let grp = &r.groups[g];
+                            let mut d = details(file);
+                            if grp.kind == MatchKind::Similar {
+                                let pos = grp.members.iter().position(|&m| m == f).unwrap_or(0);
+                                let set = grp.exact_sets.get(pos).copied().unwrap_or(0);
+                                if set != 0 && grp.exact_sets.iter().filter(|&&x| x == set).count() > 1 {
+                                    d = if d.is_empty() { "identical copy".into() } else { format!("{} · identical copy", d) };
+                                }
+                            }
+                            d
+                        }
+                    };
+                    l.set_text(&text);
+                    if let Some(sub) = &sub {
+                        sub.set_visible(true);
+                        sub.set_text(&file.path.parent().map(home_relative).unwrap_or_default());
+                    }
+                    if which == 0 {
+                        b.set_tooltip_text(Some(&file.path.to_string_lossy()));
+                    }
+                    if let Some(img) = &img {
+                        img.set_icon_name(Some(category_icon(file.category)));
+                        img.set_margin_start(16);
+                    }
+                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                }
+            }
+            if let (Some(img), Row::Header(..)) = (&img, row) {
+                img.set_margin_start(0);
+            }
+        });
+    }
+    let col = gtk::ColumnViewColumn::new(Some(title), Some(factory));
+    col.set_expand(expand);
+    col.set_resizable(true);
+    if !expand {
+        col.set_fixed_width(match which {
+            2 => 100,
+            3 => 104,
+            _ => 170,
+        });
+    }
+    cv.append_column(&col);
+}
+
+fn build_preview() -> Preview {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    root.set_width_request(290);
+    root.set_margin_start(12);
+    root.set_margin_end(16);
+    root.set_margin_top(4);
+    root.set_margin_bottom(12);
+    let media = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    media.add_css_class("preview-frame");
+    media.set_size_request(270, 220);
+    let name = gtk::Label::new(Some("Select a file to preview it"));
+    name.set_wrap(true);
+    name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    name.add_css_class("heading");
+    name.set_xalign(0.0);
+    let facts = gtk::ListBox::new();
+    facts.add_css_class("boxed-list");
+    facts.set_selection_mode(gtk::SelectionMode::None);
+    let btns = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    btns.set_homogeneous(true);
+    let open_btn = gtk::Button::with_label("Open");
+    let reveal_btn = gtk::Button::with_label("Show in Folder");
+    btns.append(&open_btn);
+    btns.append(&reveal_btn);
+    let keep_btn = gtk::Button::with_label("Keep This One");
+    keep_btn.add_css_class("suggested-action");
+    keep_btn.set_tooltip_text(Some("Make this the copy that stays; the others in the group can then be selected"));
+    let scroll_inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    scroll_inner.append(&name);
+    scroll_inner.append(&facts);
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&scroll_inner).vexpand(true).build();
+    root.append(&media);
+    root.append(&scroll);
+    root.append(&btns);
+    root.append(&keep_btn);
+    for b in [&open_btn, &reveal_btn, &keep_btn] {
+        b.set_sensitive(false);
+    }
+    let p = Preview { root, media, name, facts, keep_btn, open_btn, reveal_btn, current: Cell::new(None) };
+    p.open_btn.connect_clicked(|b| {
+        if let Some(path) = unsafe { b.data::<PathBuf>("path") } {
+            open(unsafe { path.as_ref() });
+        }
+    });
+    p.reveal_btn.connect_clicked(|b| {
+        if let Some(path) = unsafe { b.data::<PathBuf>("path") } {
+            reveal(unsafe { path.as_ref() });
+        }
+    });
+    clear_media(&p.media, "image-x-generic-symbolic");
+    p
+}
+
+fn clear_media(media: &gtk::Box, icon: &str) {
+    while let Some(c) = media.first_child() {
+        media.remove(&c);
+    }
+    let img = gtk::Image::from_icon_name(icon);
+    img.set_pixel_size(96);
+    img.set_vexpand(true);
+    img.add_css_class("dim-label");
+    media.append(&img);
+}
+
+fn clear_preview(ui: &Ui) {
+    ui.preview.current.set(None);
+    ui.preview.name.set_text("Select a file to preview it");
+    while let Some(c) = ui.preview.facts.first_child() {
+        ui.preview.facts.remove(&c);
+    }
+    clear_media(&ui.preview.media, "image-x-generic-symbolic");
+    for b in [&ui.preview.open_btn, &ui.preview.reveal_btn, &ui.preview.keep_btn] {
+        b.set_sensitive(false);
+    }
+}
+
+fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
+    let s = app.state.borrow();
+    let Some(r) = s.result.clone() else { return };
+    let file = &r.files[f];
+    let p = &ui.preview;
+    let same = p.current.get() == Some((g, f));
+    p.current.set(Some((g, f)));
+    p.name.set_text(&file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    unsafe {
+        p.open_btn.set_data("path", file.path.clone());
+        p.reveal_btn.set_data("path", file.path.clone());
+    }
+    p.open_btn.set_sensitive(true);
+    p.reveal_btn.set_sensitive(true);
+    let is_keeper = s.sel.keeper.get(g) == Some(&f);
+    p.keep_btn.set_sensitive(!is_keeper && !file.reference);
+    p.keep_btn.set_label(if file.reference { "Protected: always kept" } else if is_keeper { "This copy is kept" } else { "Keep This One" });
+
+    if !same {
+        while let Some(c) = p.media.first_child() {
+            p.media.remove(&c);
+        }
+        match file.category {
+            Category::Photo => {
+                let pic = gtk::Picture::new();
+                pic.set_content_fit(gtk::ContentFit::Contain);
+                pic.set_vexpand(true);
+                pic.set_size_request(-1, 220);
+                pic.set_hexpand(true);
+                pic.set_can_shrink(true);
+                if let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file.path, 640, 640, true) {
+                    let tex = gtk::gdk::Texture::for_pixbuf(&pb);
+                    pic.set_paintable(Some(&tex));
+                    p.media.append(&pic);
+                } else {
+                    clear_media(&p.media, "image-missing-symbolic");
+                }
+            }
+            Category::Video | Category::Music => {
+                let v = gtk::Video::for_filename(Some(&file.path));
+                v.set_autoplay(false);
+                v.set_vexpand(true);
+                v.set_size_request(-1, 220);
+                if file.category == Category::Music {
+                    let img = gtk::Image::from_icon_name("audio-x-generic-symbolic");
+                    img.set_pixel_size(72);
+                    img.set_vexpand(true);
+                    img.add_css_class("dim-label");
+                    p.media.append(&img);
+                    let mf = gtk::MediaFile::for_filename(&file.path);
+                    let ctl = gtk::MediaControls::new(Some(&mf));
+                    p.media.append(&ctl);
+                } else {
+                    p.media.append(&v);
+                }
+            }
+            c => clear_media(&p.media, category_icon(c)),
+        }
+    }
+
+    while let Some(c) = p.facts.first_child() {
+        p.facts.remove(&c);
+    }
+    let grp = &r.groups[g];
+    let mut facts: Vec<(&str, String)> = vec![
+        ("Status", if file.reference { "Protected (never changed)".into() } else if is_keeper { "Kept".into() } else if s.sel.marked[f] { "Selected for removal".into() } else { "Not selected".into() }),
+        ("Match", match grp.kind { MatchKind::Exact => "Identical content (BLAKE3 verified)".into(), MatchKind::Similar => format!("Similar · {}% ({})", grp.score, grp.detector) }),
+        ("Folder", file.path.parent().map(|p| p.display().to_string()).unwrap_or_default()),
+        ("Size", format!("{} ({} bytes)", fmt_size(file.size), file.size)),
+        ("Modified", fmt_time_ns(file.mtime_ns)),
+    ];
+    let m = &file.media;
+    if let (Some(w), Some(h)) = (m.width, m.height) {
+        if w > 0 {
+            facts.push(("Dimensions", format!("{} × {} ({:.1} MP)", w, h, (w as f64 * h as f64) / 1e6)));
+        }
+    }
+    let d = details(file);
+    if !d.is_empty() && file.category != Category::Photo {
+        facts.push(("Media", d));
+    }
+    if let Some(t) = &m.taken {
+        facts.push(("Taken", t.clone()));
+    }
+    if let Some(t) = &m.title {
+        facts.push(("Title", t.clone()));
+    }
+    if let Some(a) = &m.artist {
+        facts.push((if file.category == Category::Music { "Artist" } else { "Author" }, a.clone()));
+    }
+    if file.nlink > 1 {
+        facts.push(("Hardlinks", format!("{} names share this data", file.nlink)));
+    }
+    for (k, v) in facts {
+        let row = adw::ActionRow::builder().title(k).subtitle(glib::markup_escape_text(&v).as_str()).build();
+        row.add_css_class("property");
+        row.set_subtitle_selectable(true);
+        p.facts.append(&row);
+    }
+}
+
+fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
+    let action = app.action();
+    let plan = {
+        let s = app.state.borrow();
+        let Some(r) = &s.result else { return };
+        build_plan(r, &s.sel, action.clone(), false)
+    };
+    let plan = match plan {
+        Ok(p) => p,
+        Err(e) => {
+            let d = adw::AlertDialog::new(Some("Can't do that safely"), Some(&e));
+            d.add_response("ok", "OK");
+            d.present(Some(&app.window));
+            return;
+        }
+    };
+    if plan.ops.is_empty() {
+        app.toast("Nothing to do: select the copies you want removed.");
+        return;
+    }
+    let (where_, undo_note) = match &plan.action {
+        Action::MoveTo(d) => (format!("They will be moved to {}, keeping their original folder layout.", d.join(&plan.batch).display()), "You can undo this from History."),
+        Action::Trash => ("They will be moved to the Trash.".to_string(), "You can undo this from History or restore from the Trash."),
+        Action::Delete => ("They will be deleted permanently after a byte-for-byte check against the copy that stays.".to_string(), "This cannot be undone."),
+        Action::Hardlink => ("Each will be replaced by a hardlink to the copy that stays, freeing the space while keeping every path working.".to_string(), "You can undo this from History."),
+        Action::Symlink => ("Each will be replaced by a symlink to the copy that stays.".to_string(), "You can undo this from History."),
+    };
+    let body = format!("{} {} Every file is re-checked just before it is touched; anything that changed since the scan is skipped.", where_, undo_note);
+    let d = adw::AlertDialog::new(Some(&format!("{}?", plan.summary())), Some(&body));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    for op in plan.ops.iter().take(8) {
+        let l = gtk::Label::new(Some(&home_relative(&op.src)));
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        l.add_css_class("caption");
+        list.append(&l);
+    }
+    if plan.ops.len() > 8 {
+        let l = gtk::Label::new(Some(&format!("…and {} more", plan.ops.len() - 8)));
+        l.set_xalign(0.0);
+        l.add_css_class("dim-label");
+        l.add_css_class("caption");
+        list.append(&l);
+    }
+    let needs_typing = plan.action == Action::Delete && (plan.ops.len() > 100 || plan.bytes > 10_000_000_000);
+    let entry = gtk::Entry::new();
+    if needs_typing {
+        let l = gtk::Label::new(Some("Type DELETE to confirm"));
+        l.set_xalign(0.0);
+        l.set_margin_top(8);
+        list.append(&l);
+        list.append(&entry);
+    }
+    d.set_extra_child(Some(&list));
+    d.add_response("cancel", "Cancel");
+    d.add_response("go", plan.action.verb());
+    d.set_response_appearance("go", if plan.action == Action::Delete { adw::ResponseAppearance::Destructive } else { adw::ResponseAppearance::Suggested });
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    if needs_typing {
+        d.set_response_enabled("go", false);
+        let d2 = d.clone();
+        entry.connect_changed(move |e| d2.set_response_enabled("go", e.text() == "DELETE"));
+    }
+    let app2 = app.clone();
+    let ui2 = ui.clone();
+    d.connect_response(None, move |_, resp| {
+        if resp == "go" {
+            run_plan(&app2, &ui2, plan.clone());
+        }
+    });
+    d.present(Some(&app.window));
+}
+
+fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
+    ui.fix_btn.set_sensitive(false);
+    ui.summary.set_text("Working…");
+    let (tx, rx) = async_channel::bounded::<Result<exec::ExecReport, String>>(1);
+    let (ptx, prx) = async_channel::bounded::<(usize, usize)>(16);
+    let plan2 = plan.clone();
+    std::thread::spawn(move || {
+        let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| {
+            let cancel = AtomicBool::new(false);
+            exec::execute(&plan2, &mut j, &cancel, &|d, t| {
+                let _ = ptx.try_send((d, t));
+            })
+            .map_err(|e| e.to_string())
+        });
+        let _ = tx.send_blocking(r);
+    });
+    {
+        let summary = ui.summary.clone();
+        glib::spawn_future_local(async move {
+            while let Ok((d, t)) = prx.recv().await {
+                summary.set_text(&format!("Working… {} of {}", d, t));
+            }
+        });
+    }
+    let app = app.clone();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let Ok(res) = rx.recv().await else { return };
+        match res {
+            Err(e) => {
+                let d = adw::AlertDialog::new(Some("Nothing was changed"), Some(&format!("The action could not start: {}", e)));
+                d.add_response("ok", "OK");
+                d.present(Some(&app.window));
+                ui.update_summary(&app);
+            }
+            Ok(rep) => {
+                let not_done: HashSet<PathBuf> = rep.skipped.iter().chain(rep.failed.iter()).map(|(p, _)| p.clone()).collect();
+                let done_files: HashSet<usize> = plan.ops.iter().filter(|o| !not_done.contains(&o.src)).map(|o| o.file).collect();
+                // Snapshot for undo, then drop acted-on files from the results.
+                {
+                    let mut s = app.state.borrow_mut();
+                    if let Some(r) = s.result.clone() {
+                        *ui.snapshot.borrow_mut() = Some((rep.batch_id, r.clone(), s.sel.clone()));
+                        let mut nr = (*r).clone();
+                        for g in nr.groups.iter_mut() {
+                            let keep: Vec<(usize, u32)> = g.members.iter().zip(g.exact_sets.iter()).filter(|(m, _)| !done_files.contains(m)).map(|(m, e)| (*m, *e)).collect();
+                            g.members = keep.iter().map(|x| x.0).collect();
+                            g.exact_sets = keep.iter().map(|x| x.1).collect();
+                        }
+                        // Keep selection aligned with the surviving groups.
+                        let old_groups = r.groups.clone();
+                        let mut keepers = Vec::new();
+                        let mut new_groups = Vec::new();
+                        for (gi, g) in nr.groups.into_iter().enumerate() {
+                            if g.members.len() >= 2 {
+                                keepers.push(s.sel.keeper[gi]);
+                                new_groups.push(g);
+                            }
+                        }
+                        let _ = old_groups;
+                        nr.groups = new_groups;
+                        for (i, g) in nr.groups.iter_mut().enumerate() {
+                            g.id = i;
+                        }
+                        for &f in &done_files {
+                            s.sel.marked[f] = false;
+                        }
+                        s.sel.keeper = keepers;
+                        s.result = Some(Rc::new(nr));
+                    }
+                }
+                ui.rebuild(&app);
+                clear_preview(&ui);
+                let verb = match plan.action {
+                    Action::MoveTo(_) => "Moved",
+                    Action::Trash => "Moved to Trash",
+                    Action::Delete => "Deleted",
+                    Action::Hardlink | Action::Symlink => "Linked",
+                };
+                let msg = format!("{} {} files · {} freed", verb, rep.done, fmt_size(rep.bytes));
+                let toast = adw::Toast::new(&msg);
+                toast.set_timeout(30);
+                if plan.action != Action::Delete && rep.done > 0 {
+                    toast.set_button_label(Some("Undo"));
+                    let app2 = app.clone();
+                    let ui2 = ui.clone();
+                    let batch = rep.batch_id;
+                    toast.connect_button_clicked(move |_| undo_batch(&app2, &ui2, batch));
+                }
+                app.toasts.add_toast(toast);
+                if !rep.skipped.is_empty() || !rep.failed.is_empty() {
+                    let mut lines: Vec<String> = rep.skipped.iter().chain(rep.failed.iter()).take(12).map(|(p, why)| format!("• {}: {}", home_relative(p), why)).collect();
+                    let extra = rep.skipped.len() + rep.failed.len();
+                    if extra > 12 {
+                        lines.push(format!("…and {} more", extra - 12));
+                    }
+                    let d = adw::AlertDialog::new(Some(&format!("{} files were left in place", extra)), Some(&lines.join("\n")));
+                    d.add_response("ok", "OK");
+                    d.present(Some(&app.window));
+                }
+            }
+        }
+    });
+}
+
+fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
+    let (tx, rx) = async_channel::bounded::<Result<exec::UndoReport, String>>(1);
+    std::thread::spawn(move || {
+        let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| exec::undo(&mut j, batch).map_err(|e| e.to_string()));
+        let _ = tx.send_blocking(r);
+    });
+    let app = app.clone();
+    let ui = ui.clone();
+    glib::spawn_future_local(async move {
+        let Ok(res) = rx.recv().await else { return };
+        match res {
+            Ok(rep) => {
+                let snap = ui.snapshot.borrow_mut().take();
+                if let Some((id, r, sel)) = snap {
+                    if id == batch && rep.skipped.is_empty() {
+                        let mut s = app.state.borrow_mut();
+                        s.result = Some(r);
+                        s.sel = sel;
+                    }
+                }
+                ui.rebuild(&app);
+                if rep.skipped.is_empty() {
+                    app.toast(&format!("Restored {} files", rep.restored));
+                } else {
+                    let lines: Vec<String> = rep.skipped.iter().take(12).map(|(p, w)| format!("• {}: {}", home_relative(p), w)).collect();
+                    let d = adw::AlertDialog::new(Some(&format!("Restored {} files; {} could not be restored", rep.restored, rep.skipped.len())), Some(&lines.join("\n")));
+                    d.add_response("ok", "OK");
+                    d.present(Some(&app.window));
+                }
+                if let Some(f) = app.hooks.history_refresh.get() {
+                    f();
+                }
+            }
+            Err(e) => app.toast(&format!("Undo failed: {}", e)),
+        }
+    });
+}
+
+pub fn build_history(app: &Rc<App>) -> gtk::Widget {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.set_margin_top(24);
+    page.set_margin_bottom(24);
+    page.set_margin_start(32);
+    page.set_margin_end(32);
+    let t = gtk::Label::new(Some("History"));
+    t.set_xalign(0.0);
+    t.add_css_class("step-title");
+    let sub = gtk::Label::new(Some("Every clean-up is journalled. Moves, Trash and link replacements can be undone; permanent deletes cannot."));
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    sub.add_css_class("step-sub");
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    page.append(&t);
+    page.append(&sub);
+    page.append(&list);
+
+    let dummy_ui: Rc<RefCell<Option<Rc<Ui>>>> = Rc::new(RefCell::new(None));
+    let refresh = {
+        let app = app.clone();
+        let list = list.clone();
+        let _ = dummy_ui;
+        move || {
+            while let Some(c) = list.first_child() {
+                list.remove(&c);
+            }
+            let batches = Journal::open_default().map(|j| j.batches(100)).unwrap_or_default();
+            if batches.is_empty() {
+                let row = adw::ActionRow::builder().title("Nothing yet").subtitle("Clean-ups you run will appear here.").build();
+                list.append(&row);
+            }
+            for b in batches {
+                let verb = match b.action.as_str() {
+                    "move" => "Moved",
+                    "trash" => "Moved to Trash",
+                    "delete" => "Deleted permanently",
+                    "hardlink" => "Replaced with hardlinks",
+                    "symlink" => "Replaced with symlinks",
+                    x => x,
+                };
+                let title = format!("{} {} files · {}", verb, b.ops_done, fmt_size(b.bytes as u64));
+                let mut subtitle = format!("{} · {}", fmt_time_s(b.created), b.state);
+                if let Some(d) = &b.dest {
+                    subtitle.push_str(&format!(" · {}", home_relative(std::path::Path::new(d))));
+                }
+                let row = adw::ActionRow::builder().title(title).subtitle(glib::markup_escape_text(&subtitle).as_str()).build();
+                row.add_prefix(&gtk::Image::from_icon_name(match b.action.as_str() {
+                    "move" => "folder-symbolic",
+                    "trash" => "user-trash-symbolic",
+                    "delete" => "edit-delete-symbolic",
+                    _ => "insert-link-symbolic",
+                }));
+                if let Some(d) = b.dest.clone() {
+                    let open_b = gtk::Button::from_icon_name("folder-open-symbolic");
+                    open_b.add_css_class("flat");
+                    open_b.set_valign(gtk::Align::Center);
+                    open_b.set_tooltip_text(Some("Open the dupes-found folder"));
+                    open_b.connect_clicked(move |_| open(std::path::Path::new(&d)));
+                    row.add_suffix(&open_b);
+                }
+                let undoable = b.action != "delete" && matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone") && b.ops_done > 0;
+                if undoable {
+                    let u = gtk::Button::with_label("Undo");
+                    u.set_valign(gtk::Align::Center);
+                    let app2 = app.clone();
+                    let id = b.id;
+                    u.connect_clicked(move |btn| {
+                        btn.set_sensitive(false);
+                        let (tx, rx) = async_channel::bounded::<Result<exec::UndoReport, String>>(1);
+                        std::thread::spawn(move || {
+                            let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| exec::undo(&mut j, id).map_err(|e| e.to_string()));
+                            let _ = tx.send_blocking(r);
+                        });
+                        let app3 = app2.clone();
+                        glib::spawn_future_local(async move {
+                            if let Ok(res) = rx.recv().await {
+                                match res {
+                                    Ok(rep) if rep.skipped.is_empty() => app3.toast(&format!("Restored {} files. Scan again to see them in results.", rep.restored)),
+                                    Ok(rep) => app3.toast(&format!("Restored {}; {} could not be restored (a file is already at the original path, or it was removed).", rep.restored, rep.skipped.len())),
+                                    Err(e) => app3.toast(&format!("Undo failed: {}", e)),
+                                }
+                                if let Some(f) = app3.hooks.history_refresh.get() {
+                                    f();
+                                }
+                            }
+                        });
+                    });
+                    row.add_suffix(&u);
+                }
+                list.append(&row);
+            }
+        }
+    };
+    refresh();
+    let _ = app.hooks.history_refresh.set(Box::new(refresh));
+    let clamp = adw::Clamp::builder().maximum_size(860).child(&page).build();
+    gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build().upcast()
+}

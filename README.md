@@ -1,0 +1,93 @@
+# Deduper
+
+A small, careful duplicate finder for Linux. It finds exact copies of any file plus look-alike photos, songs, videos, documents and ebooks, then moves the extras to a `dupes-found` folder, the Trash, or deletes them. Every move can be undone.
+
+Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
+
+![Results](docs/screenshots/results.png)
+
+## What it does
+
+| Scan type | How duplicates are found |
+| --- | --- |
+| Identical files | Size buckets → inode collapse → xxHash3 of head/middle/tail → full BLAKE3 hash. Files with a unique size are never opened. |
+| Photos | EXIF-rotated, downscaled 64-bit pHash + dHash, BK-tree search, aspect-ratio guard |
+| Music | Chromaprint fingerprints (via `fpcalc`) with offset search; tag + duration fallback |
+| Videos | Duration within 2% and 8 of 10 frame pHashes matching (frames decoded by FFmpeg at 32×32) |
+| Documents & ebooks | Normalized text → word 5-shingles → MinHash + LSH; EPUB ISBN/title/author |
+| Deep scan | All of the above |
+
+Exact copies inside a similar group are labelled "identical copy".
+
+## Safety
+
+These rules are enforced in the core library, not just the UI, and covered by `crates/deduper-core/tests/safety.rs`:
+
+- Every group keeps at least one file. A plan that removes all copies is refused.
+- Files in **Protected** folders are never moved or deleted.
+- Each file is re-checked (size, mtime, inode) just before it is touched. Anything that changed since the scan is skipped.
+- Symlinks are never followed. Hardlinks to the same data are reported, not "deduplicated".
+- Similar (not byte-identical) files can only be moved or trashed, never permanently deleted or replaced by links.
+- Permanent delete and link replacement byte-verify against the keeper first. Deleting over 100 files or 10 GB needs you to type DELETE.
+- Every action is written to a journal (`~/.local/share/deduper/journal.db`) before files change. Moves, Trash and link replacements can be undone from History or `deduper undo`. Interrupted batches are flagged on next launch.
+- Moved files keep their full original path under `~/dupes-found/<timestamp>/`, with a `MANIFEST.jsonl` so they can be restored by hand.
+- System folders (`/usr`, `/etc`, `/var`, …) are refused.
+
+## Footprint
+
+Measured in this repo's CI-like sandbox (4 cores):
+
+| | |
+| --- | --- |
+| CLI binary | 6.6 MB (static Rust, stripped) |
+| GUI binary | 6.7 MB (uses system GTK 4 / libadwaita) |
+| 100,000 files / 2.9 GB, exact mode | 2.4 s, 52 MB peak RSS |
+| Same tree re-scanned with the fingerprint cache | 0.5 s |
+
+No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache/deduper/fingerprints.db` keyed by inode, size, mtime and ctime, so changed files are always re-read.
+
+## Build and run
+
+Requirements: Rust 1.80+, GTK 4.14+, libadwaita 1.5+. Optional at runtime: `fpcalc` (Chromaprint) for acoustic music matching, `ffmpeg`/`ffprobe` for video matching, `pdftotext` (poppler) for PDF text, GStreamer for in-app audio/video preview.
+
+```sh
+# Debian/Ubuntu 24.04+
+sudo apt install build-essential libgtk-4-dev libadwaita-1-dev libchromaprint-tools ffmpeg poppler-utils
+# Fedora
+sudo dnf install gtk4-devel libadwaita-devel chromaprint-tools ffmpeg-free poppler-utils
+
+make            # cargo build --release
+make test
+make install    # into ~/.local (PREFIX=/usr/local to change)
+deduper-gtk
+```
+
+## CLI
+
+```sh
+deduper scan ~/Pictures ~/Downloads --ref ~/Pictures/Library --mode exact,photos
+deduper scan ~/Music --mode music --action move --similar            # dry run
+deduper scan ~/Music --mode music --action move --similar --execute  # do it
+deduper undo            # undo the last batch
+deduper history
+deduper scan ~/Docs --json report.json && deduper apply report.json --action trash --execute
+```
+
+The CLI is a dry run unless you pass `--execute`. Exit codes: 0 no duplicates, 1 duplicates found, 2 error, 3 partial.
+
+## Layout
+
+```
+crates/deduper-core   scan, exact pipeline, similarity analyzers, rules, plan, journalled executor
+crates/deduper-cli    `deduper` command
+crates/deduper-gtk    `deduper-gtk` desktop app (GTK 4 + libadwaita)
+scripts/              fixture generator and screenshot helpers
+```
+
+## Not yet done (from the PRD)
+
+- HEIC/AVIF and RAW photo decoding (they are found by exact match only).
+- MOBI/AZW3 text extraction (exact match only).
+- `io_uring` reads, physical-offset ordering on HDDs, reflink replacement.
+- Flatpak packaging and a proper app icon.
+- Saved scan profiles and per-volume dupes-found folders.

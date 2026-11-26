@@ -1,3 +1,181 @@
-fn main() {
-    println!("Hello, world!");
+//! Deduper desktop app (GTK 4 + libadwaita).
+//!
+//! Layout: scan-mode sidebar on the left; on the right a three-step flow
+//! (choose folders -> scan -> review and fix), plus a history page for undo.
+mod results;
+mod setup;
+mod state;
+mod util;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use state::{App, ScanMode};
+use std::rc::Rc;
+
+const APP_ID: &str = "dev.deduper.Deduper";
+
+const CSS: &str = r#"
+.step-title { font-size: 1.5em; font-weight: 700; }
+.step-sub { opacity: 0.7; }
+.hero-number { font-size: 2.2em; font-weight: 800; }
+.group-a { background-color: alpha(@accent_bg_color, 0.07); }
+.group-b { background-color: transparent; }
+.group-header { font-weight: 700; }
+.keeper-badge { color: @success_color; font-weight: 700; font-size: 0.85em; }
+.protected-badge { color: @warning_color; font-weight: 700; font-size: 0.85em; }
+.similar-badge { color: @accent_color; font-weight: 700; font-size: 0.85em; }
+.preview-frame { background-color: alpha(@window_fg_color, 0.04); border-radius: 12px; }
+.sidebar-mode { padding: 10px 8px; }
+.mode-desc { opacity: 0.7; font-size: 0.9em; }
+columnview > listview > row { padding-top: 0; padding-bottom: 0; }
+columnview > listview > row > cell { padding-top: 5px; padding-bottom: 5px; }
+.action-bar-summary { font-weight: 600; }
+.big-button { padding: 10px 36px; font-size: 1.1em; }
+"#;
+
+fn main() -> glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    app.connect_startup(|_| {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(CSS);
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+    });
+    app.connect_activate(build_window);
+    app.run()
+}
+
+fn sidebar_row(icon: &str, title: &str, desc: &str) -> gtk::ListBoxRow {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    b.add_css_class("sidebar-mode");
+    let img = gtk::Image::from_icon_name(icon);
+    img.set_pixel_size(24);
+    b.append(&img);
+    let v = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let t = gtk::Label::new(Some(title));
+    t.set_xalign(0.0);
+    t.add_css_class("heading");
+    let d = gtk::Label::new(Some(desc));
+    d.set_xalign(0.0);
+    d.set_wrap(true);
+    d.set_max_width_chars(22);
+    d.add_css_class("mode-desc");
+    v.append(&t);
+    v.append(&d);
+    b.append(&v);
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&b));
+    row
+}
+
+fn build_window(app: &adw::Application) {
+    let window = adw::ApplicationWindow::builder().application(app).title("Deduper").default_width(1280).default_height(800).build();
+    window.set_size_request(360, 400);
+
+    let toasts = adw::ToastOverlay::new();
+    let stack = gtk::Stack::new();
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+
+    let app_state = Rc::new(App::new(window.clone(), stack.clone(), toasts.clone()));
+
+    // Sidebar: scan modes, then history.
+    let sidebar = gtk::ListBox::new();
+    sidebar.add_css_class("navigation-sidebar");
+    for m in ScanMode::ALL {
+        sidebar.append(&sidebar_row(m.icon(), m.title(), m.short()));
+    }
+    let hist_row = sidebar_row("document-open-recent-symbolic", "History", "Undo past clean-ups");
+    sidebar.append(&hist_row);
+    let side_scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&sidebar).build();
+    side_scroll.set_width_request(250);
+    let side_label = gtk::Label::new(Some("SCAN TYPE"));
+    side_label.set_xalign(0.0);
+    side_label.add_css_class("caption-heading");
+    side_label.add_css_class("dim-label");
+    side_label.set_margin_start(18);
+    side_label.set_margin_top(12);
+    side_label.set_margin_bottom(4);
+    let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    side_box.append(&side_label);
+    side_box.append(&side_scroll);
+    side_scroll.set_vexpand(true);
+
+    stack.add_named(&setup::build(&app_state), Some("setup"));
+    stack.add_named(&setup::build_scanning(&app_state), Some("scanning"));
+    stack.add_named(&results::build(&app_state), Some("results"));
+    stack.add_named(&results::build_history(&app_state), Some("history"));
+
+    {
+        let a = app_state.clone();
+        let hist_row = hist_row.clone();
+        sidebar.connect_row_selected(move |_, row| {
+            let Some(row) = row else { return };
+            if row == &hist_row {
+                a.show_history();
+                return;
+            }
+            let idx = row.index() as usize;
+            if let Some(m) = ScanMode::ALL.get(idx) {
+                a.set_mode(*m);
+            }
+        });
+    }
+    sidebar.select_row(sidebar.row_at_index(0).as_ref());
+
+    let header = adw::HeaderBar::new();
+    let title = adw::WindowTitle::new("Deduper", "Find and clean duplicate files");
+    header.set_title_widget(Some(&title));
+    let new_scan = gtk::Button::from_icon_name("view-refresh-symbolic");
+    new_scan.set_tooltip_text(Some("New scan"));
+    {
+        let a = app_state.clone();
+        new_scan.connect_clicked(move |_| a.go_setup());
+    }
+    header.pack_start(&new_scan);
+    let about = gtk::Button::from_icon_name("help-about-symbolic");
+    about.set_tooltip_text(Some("About Deduper"));
+    {
+        let w = window.clone();
+        about.connect_clicked(move |_| {
+            let d = adw::AboutDialog::builder()
+                .application_name("Deduper")
+                .application_icon("edit-copy")
+                .version(env!("CARGO_PKG_VERSION"))
+                .comments("A small, careful duplicate finder for documents, ebooks, photos, videos and music. Nothing is removed without a dry run, and every move can be undone.")
+                .license_type(gtk::License::MitX11)
+                .build();
+            d.present(Some(&w));
+        });
+    }
+    header.pack_end(&about);
+
+    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    paned.set_start_child(Some(&side_box));
+    paned.set_end_child(Some(&stack));
+    paned.set_shrink_start_child(false);
+    paned.set_resize_start_child(false);
+    paned.set_position(260);
+    toasts.set_child(Some(&paned));
+
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&header);
+    tv.set_content(Some(&toasts));
+    window.set_content(Some(&tv));
+    window.present();
+
+    // Debug hook for screenshots: DEDUPER_AUTOSCAN=path1:path2 starts a scan right away.
+    if let Ok(paths) = std::env::var("DEDUPER_AUTOSCAN") {
+        let mode = std::env::var("DEDUPER_MODE").ok().and_then(|m| m.parse::<usize>().ok()).unwrap_or(0);
+        if let Some(r) = sidebar.row_at_index(mode as i32) {
+            sidebar.select_row(Some(&r));
+        }
+        for p in paths.split(':').filter(|p| !p.is_empty()) {
+            let protected = p.ends_with("Protected");
+            app_state.add_root(p.into(), protected);
+        }
+        if std::env::var("DEDUPER_AUTOSCAN_START").is_ok() {
+            app_state.start_scan();
+        }
+    }
 }

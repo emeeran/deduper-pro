@@ -70,7 +70,7 @@ impl Journal {
     pub fn batches(&self, limit: usize) -> Vec<BatchInfo> {
         let mut st = match self.conn.prepare(
             "SELECT b.id, b.created, b.action, b.dest, b.state, b.bytes,
-                    (SELECT COUNT(*) FROM op WHERE op.batch=b.id AND op.state='done')
+                    (SELECT COUNT(*) FROM op WHERE op.batch=b.id AND op.state IN ('done','undone'))
              FROM batch b ORDER BY b.id DESC LIMIT ?1",
         ) {
             Ok(s) => s,
