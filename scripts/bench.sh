@@ -21,5 +21,13 @@ PY
 fi
 du -sh "$DIR/tree" | cut -f1 | sed 's/^/tree size: /'
 for run in cold cached; do
-  /usr/bin/time -f "$run: %e s, %M KB peak RSS" "$BIN" scan "$DIR/tree" -q > /dev/null 2> >(tail -1 >&2) || true
+  python3 - "$run" "$BIN" "$DIR/tree" <<'PY'
+import resource, subprocess, sys, time
+run, binary, tree = sys.argv[1:4]
+t = time.time()
+p = subprocess.run([binary, "scan", tree, "-q"], capture_output=True, text=True)
+dt = time.time() - t
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024
+print(f"{run}: {dt:.1f} s, {rss} MB peak RSS · {p.stdout.strip().splitlines()[-1] if p.stdout.strip() else p.stderr.strip()[-200:]}")
+PY
 done

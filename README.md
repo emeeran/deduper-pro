@@ -69,14 +69,16 @@ These rules are enforced in the core library, not just the UI, and covered by `c
 
 ## Footprint
 
-Measured in this repo's CI-like sandbox (4 cores):
+Measured in this repo's sandbox (4 cores; its virtual disk reports as a spinning disk, so scans use two readers in on-disk order):
 
 | | |
 | --- | --- |
-| CLI binary | 6.6 MB (static Rust, stripped) |
-| GUI binary | 6.7 MB (uses system GTK 4 / libadwaita) |
-| 100,000 files / 2.9 GB, exact mode | 2.4 s, 52 MB peak RSS |
-| Same tree re-scanned with the fingerprint cache | 0.5 s |
+| CLI binary | 7.7 MB (static Rust, stripped) |
+| GUI binary | 8.0 MB (uses system GTK 4 / libadwaita) |
+| 100,000 files / 3.5 GB, exact mode, first scan | 3.1 s, 75 MB peak RSS |
+| Same tree re-scanned with the fingerprint cache | 1.2 to 1.6 s |
+
+Run `scripts/bench.sh [FILES]` to measure on your machine, and `scripts/eval.py` for detector accuracy (on its synthetic set: photos 100% precision / 98.7% recall, documents 100% / 100%).
 
 No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache/deduper/fingerprints.db` keyed by inode, size, mtime and ctime, so changed files are always re-read.
 

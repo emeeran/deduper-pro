@@ -149,9 +149,11 @@ pub fn find_exact(
     let bytes = AtomicU64::new(0);
     let mut flat: Vec<usize> = candidates.iter().flatten().copied().collect();
     if disk_order {
-        let mut keyed: Vec<(u64, usize)> = flat.iter().map(|&i| (crate::paths::physical_offset(&files[i].path).unwrap_or(u64::MAX), i)).collect();
+        // Only files that must really be read are put in on-disk order; cached ones cost nothing.
+        let (cached, uncached): (Vec<usize>, Vec<usize>) = flat.iter().partition(|&&i| cache.get(&files[i], Kind::Partial).is_some_and(|v| v.len() == 8));
+        let mut keyed: Vec<(u64, usize)> = uncached.iter().map(|&i| (crate::paths::physical_offset(&files[i].path).unwrap_or(u64::MAX), i)).collect();
         keyed.sort();
-        flat = keyed.into_iter().map(|(_, i)| i).collect();
+        flat = cached.into_iter().chain(keyed.into_iter().map(|(_, i)| i)).collect();
     }
     let partial: Vec<(usize, Result<u64, String>)> = flat
         .par_iter()
