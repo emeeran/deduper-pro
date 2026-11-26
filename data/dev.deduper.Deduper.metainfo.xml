@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.deduper.Deduper</id>
+  <name>Deduper</name>
+  <summary>Find and safely remove duplicate files</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>Deduper finds exact copies of any file plus look-alike photos, songs, videos, documents and ebooks, then moves the extras to a dupes-found folder, the Trash, or deletes them.</p>
+    <ul>
+      <li>Exact matches by content, whatever the file name</li>
+      <li>Resized and re-saved photos, re-encoded music and video, the same text as PDF, EPUB or DOCX</li>
+      <li>Protected folders are never changed, every group keeps a copy, and every move can be undone</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dev.deduper.Deduper.desktop</launchable>
+  <provides><binary>deduper-gtk</binary><binary>deduper</binary></provides>
+  <categories><category>Utility</category></categories>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.2" date="2026-11-26"/></releases>
+</component>

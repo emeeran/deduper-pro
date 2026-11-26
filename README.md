@@ -53,9 +53,17 @@ Measured in this repo's CI-like sandbox (4 cores):
 
 No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache/deduper/fingerprints.db` keyed by inode, size, mtime and ctime, so changed files are always re-read.
 
+## Install (Debian/Ubuntu .deb)
+
+```sh
+sudo apt install ./deduper_0.1.2_amd64.deb
+```
+
+Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews) and `poppler-utils` (PDF text). The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
+
 ## Build and run
 
-Requirements: Rust 1.80+, GTK 4.14+, libadwaita 1.5+. Optional at runtime: `fpcalc` (Chromaprint) for acoustic music matching, `ffmpeg`/`ffprobe` for video matching, `pdftotext` (poppler) for PDF text, GStreamer for in-app audio/video preview.
+Requirements: Rust 1.80+, GTK 4.14+, libadwaita 1.5+. Optional at runtime: `fpcalc` (Chromaprint) for acoustic music matching, `ffmpeg`/`ffprobe` for video matching, `pdftotext` (poppler) for PDF text, no GStreamer needed (video previews use an FFmpeg still).
 
 ```sh
 # Debian/Ubuntu 24.04+
