@@ -42,7 +42,7 @@ def app_root(timeout=20):
     while time.time() < end:
         desk = pyatspi.Registry.getDesktop(0)
         for a in desk:
-            if a is not None and a.name == "deduper-gtk":
+            if a is not None and a.name in ("deduper-gtk", "Deduper", "dev.deduper.Deduper"):
                 return a
         time.sleep(0.3)
     raise AssertionError("app did not appear on the accessibility bus")
@@ -221,6 +221,16 @@ def main():
         check("preview offers Keep This One", wait_for("push button", "Keep This One"))
         shot("preview")
 
+        log("step 4b: compare side by side")
+        click(wait_for("push button", regex=r"^Compare Side by Side$"))
+        title = wait_for("label", regex=r"^Compare · \d+ similar files", timeout=10)
+        shot("compare")
+        check(f"compare dialog opens for the group ({title.name})", title)
+        check("compare shows a card per file with a Keep button", len(find_all("push button", "Keep This One")) >= 2 and find_all("label", "KEEP"))
+        subprocess.run(["xdotool", "key", "Escape"])
+        time.sleep(0.8)
+        check("compare dialog closes with Escape", not find_all("label", regex=r"^Compare · "))
+
         log("step 5: fix (move to dupes-found)")
         click(wait_for("push button", "Fix Duplicates"))
         dlg_title = wait_for("label", regex=r"^Move 12 files \(.*\)\?$")
@@ -290,6 +300,7 @@ def main():
             return subprocess.Popen([BIN], env=env2, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
         proc = launch()
         app_root()
+        check("settings remembered: settings.json written", os.path.exists(f"{HOME}/.config/deduper/settings.json"))
         dlg = wait_for("label", "Empty old duplicates?", timeout=15)
         shot("empty-prompt")
         check(f"prompt appears for {len(man)} old moved duplicates", dlg and find_all("label", regex=rf"^{len(man)} duplicate files \("))
@@ -299,6 +310,8 @@ def main():
         proc = launch()
         app_root(); time.sleep(2.5)
         check("snoozed prompt stays hidden on the next start", not find_all("label", "Empty old duplicates?"))
+        check("folders are remembered across restarts", find_all("list item", LIB) and find_all("list item", f"{LIB}/Protected"))
+        check("scan type is remembered (Deep scan)", find_all("label", regex=r"^Deep scan: Runs every detector"))
         proc.terminate(); proc.wait(10)
         os.remove(f"{HOME}/.config/deduper/gui.json")
         proc = launch()

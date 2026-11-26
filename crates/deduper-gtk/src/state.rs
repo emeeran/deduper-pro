@@ -2,7 +2,8 @@
 use deduper_core::plan::Action;
 use deduper_core::rules::{default_rules, Rule, Selection};
 use deduper_core::{engine, Category, Modes, Progress, Root, ScanOptions, ScanResult, Stage, Thresholds};
-use gtk::glib;
+use gtk::prelude::*;
+use gtk::{gio, glib};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -93,6 +94,36 @@ pub struct State {
     pub cancel: Option<Arc<AtomicBool>>,
     pub filter: Option<Category>,
     pub search: String,
+    /// User exclusions (glob patterns or folders), on top of the built-in ones.
+    pub excludes: Vec<String>,
+    pub max_size: Option<u64>,
+}
+
+/// What is remembered between launches (~/.config/deduper/settings.json).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub roots: Vec<(PathBuf, bool)>,
+    pub mode: usize,
+    pub min_size: u64,
+    pub max_size: Option<u64>,
+    pub strictness: u32,
+    pub include_hidden: bool,
+    pub include_similar: bool,
+    pub action: u32,
+    pub dest: Option<PathBuf>,
+    pub excludes: Vec<String>,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn settings_path() -> Option<PathBuf> {
+    deduper_core::paths::config_dir().map(|d| d.join("settings.json"))
+}
+
+pub fn load_settings() -> Option<Settings> {
+    let txt = std::fs::read_to_string(settings_path()?).ok()?;
+    serde_json::from_str(&txt).ok()
 }
 
 /// Hooks other pages install so state changes can refresh them.
@@ -115,8 +146,11 @@ pub struct App {
 
 impl App {
     pub fn new(window: adw::ApplicationWindow, stack: gtk::Stack, toasts: adw::ToastOverlay) -> Self {
+        let saved = load_settings();
         let mut roots = Vec::new();
-        if let Some(h) = deduper_core::paths::home() {
+        if let Some(st) = &saved {
+            roots = st.roots.iter().map(|(p, r)| Root { path: p.clone(), reference: *r }).collect();
+        } else if let Some(h) = deduper_core::paths::home() {
             for d in ["Pictures", "Music", "Videos", "Documents", "Downloads"] {
                 let p = h.join(d);
                 if p.is_dir() {
@@ -124,7 +158,7 @@ impl App {
                 }
             }
         }
-        App {
+        let app = App {
             window,
             stack,
             toasts,
@@ -144,8 +178,55 @@ impl App {
                 cancel: None,
                 filter: None,
                 search: String::new(),
+                excludes: Vec::new(),
+                max_size: None,
             }),
             hooks: Hooks::default(),
+        };
+        if let Some(st) = saved {
+            let mut s = app.state.borrow_mut();
+            s.mode = ScanMode::ALL.get(st.mode).copied().unwrap_or(ScanMode::Exact);
+            if st.min_size > 0 {
+                s.min_size = st.min_size;
+            }
+            s.max_size = st.max_size;
+            s.strictness = st.strictness.min(2);
+            s.include_hidden = st.include_hidden;
+            s.include_similar = st.include_similar;
+            s.action = st.action.min(3);
+            if let Some(d) = st.dest {
+                s.dest = d;
+            }
+            s.excludes = st.excludes;
+        }
+        app
+    }
+
+    /// Write the current setup to disk (atomically, via a temp file).
+    pub fn save_settings(&self) {
+        let Some(path) = settings_path() else { return };
+        let s = self.state.borrow();
+        let st = Settings {
+            roots: s.roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
+            mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
+            min_size: s.min_size,
+            max_size: s.max_size,
+            strictness: s.strictness,
+            include_hidden: s.include_hidden,
+            include_similar: s.include_similar,
+            action: s.action,
+            dest: Some(s.dest.clone()),
+            excludes: s.excludes.clone(),
+            width: self.window.default_width(),
+            height: self.window.default_height(),
+        };
+        drop(s);
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(txt) = serde_json::to_string_pretty(&st) {
+            if std::fs::write(&tmp, txt).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
     }
 
@@ -215,6 +296,21 @@ impl App {
             let mut o = ScanOptions::default();
             o.roots = s.roots.clone();
             o.min_size = s.min_size;
+            o.max_size = s.max_size;
+            o.low_priority = true;
+            for e in &s.excludes {
+                let e = e.trim();
+                if e.is_empty() {
+                    continue;
+                }
+                // A plain folder path skips that folder and everything under it.
+                if e.starts_with('/') && !e.contains('*') {
+                    o.excludes.push(e.trim_end_matches('/').to_string());
+                    o.excludes.push(format!("{}/**", e.trim_end_matches('/')));
+                } else {
+                    o.excludes.push(e.to_string());
+                }
+            }
             o.include_hidden = s.include_hidden;
             s.mode.options(&mut o);
             o.thresholds = match s.strictness {
@@ -226,6 +322,7 @@ impl App {
             o.excludes.push(s.dest.to_string_lossy().into_owned());
             o
         };
+        self.save_settings();
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.borrow_mut().cancel = Some(cancel.clone());
         self.stack.set_visible_child_name("scanning");
@@ -281,5 +378,26 @@ impl App {
             f();
         }
         self.stack.set_visible_child_name("results");
+        self.notify_done();
+    }
+
+    /// Desktop notification when a scan ends while the window is in the background.
+    fn notify_done(&self) {
+        if self.window.is_active() {
+            return;
+        }
+        let Some(gapp) = self.window.application() else { return };
+        let s = self.state.borrow();
+        let Some(r) = &s.result else { return };
+        let body = if r.groups.is_empty() {
+            "No duplicates found.".to_string()
+        } else {
+            format!("{} can be freed in {} groups. Review them before anything is changed.", deduper_core::fmt_size(r.reclaimable()), r.groups.len())
+        };
+        let n = gio::Notification::new("Scan finished");
+        n.set_body(Some(&body));
+        n.set_icon(&gio::ThemedIcon::new("dev.deduper.Deduper"));
+        n.set_default_action("app.activate-window");
+        gapp.send_notification(Some("scan-done"), &n);
     }
 }

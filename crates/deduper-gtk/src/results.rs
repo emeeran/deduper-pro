@@ -47,6 +47,7 @@ struct Preview {
     name: gtk::Label,
     facts: gtk::ListBox,
     keep_btn: gtk::Button,
+    compare_btn: gtk::Button,
     open_btn: gtk::Button,
     reveal_btn: gtk::Button,
     current: Cell<Option<(usize, usize)>>,
@@ -504,6 +505,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             }
         })
     };
+    action_dd.set_selected(app.state.borrow().action);
     update_dest();
     {
         let app2 = app.clone();
@@ -534,6 +536,89 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         let app2 = app.clone();
         let ui2 = ui.clone();
         fix_btn.connect_clicked(move |_| confirm_fix(&app2, &ui2));
+    }
+    {
+        let app2 = app.clone();
+        let ui2 = ui.clone();
+        ui.preview.compare_btn.connect_clicked(move |_| {
+            if let Some((g, _)) = ui2.preview.current.get() {
+                open_compare(&app2, &ui2, g);
+            }
+        });
+    }
+
+    // Window actions for keyboard shortcuts; each only acts while the results page is showing.
+    {
+        let on_results = {
+            let app2 = app.clone();
+            move || app2.stack.visible_child_name().as_deref() == Some("results")
+        };
+        let add = |name: &str, f: Box<dyn Fn()>| {
+            let act = gio::SimpleAction::new(name, None);
+            act.connect_activate(move |_, _| f());
+            app.window.add_action(&act);
+        };
+        {
+            let (app2, ui2, ok) = (app.clone(), ui.clone(), on_results.clone());
+            add(
+                "compare",
+                Box::new(move || {
+                    if ok() {
+                        if let Some((g, _)) = ui2.preview.current.get() {
+                            open_compare(&app2, &ui2, g);
+                        } else {
+                            app2.toast("Select a file first, then press Ctrl+E to compare its group.");
+                        }
+                    }
+                }),
+            );
+        }
+        {
+            let (search, ok) = (search.clone(), on_results.clone());
+            add(
+                "find",
+                Box::new(move || {
+                    if ok() {
+                        search.grab_focus();
+                    }
+                }),
+            );
+        }
+        {
+            let (app2, ui2, ok) = (app.clone(), ui.clone(), on_results.clone());
+            add(
+                "auto-select",
+                Box::new(move || {
+                    let typing = gtk::prelude::GtkWindowExt::focus(&app2.window).map(|w| w.is::<gtk::Text>()).unwrap_or(false);
+                    if ok() && !typing {
+                        apply_rules(&app2, &ui2, default_rules());
+                    }
+                }),
+            );
+        }
+        {
+            let (nb, ok) = (none_btn.clone(), on_results.clone());
+            add(
+                "select-none",
+                Box::new(move || {
+                    if ok() {
+                        nb.emit_clicked();
+                    }
+                }),
+            );
+        }
+        {
+            let (app2, ui2, ok) = (app.clone(), ui.clone(), on_results.clone());
+            add(
+                "fix",
+                Box::new(move || {
+                    let typing = gtk::prelude::GtkWindowExt::focus(&app2.window).map(|w| w.is::<gtk::Text>()).unwrap_or(false);
+                    if ok() && !typing && ui2.fix_btn.is_sensitive() {
+                        confirm_fix(&app2, &ui2);
+                    }
+                }),
+            );
+        }
     }
 
     {
@@ -887,6 +972,9 @@ fn build_preview() -> Preview {
     let keep_btn = gtk::Button::with_label("Keep This One");
     keep_btn.add_css_class("suggested-action");
     keep_btn.set_tooltip_text(Some("Make this the copy that stays; the others in the group can then be selected"));
+    let compare_btn = gtk::Button::new();
+    compare_btn.set_child(Some(&adw::ButtonContent::builder().icon_name("view-dual-symbolic").label("Compare Side by Side").build()));
+    compare_btn.set_tooltip_text(Some("See every file in this group next to each other (Ctrl+E)"));
     let scroll_inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
     scroll_inner.append(&name);
     scroll_inner.append(&facts);
@@ -894,11 +982,12 @@ fn build_preview() -> Preview {
     root.append(&media);
     root.append(&scroll);
     root.append(&btns);
+    root.append(&compare_btn);
     root.append(&keep_btn);
-    for b in [&open_btn, &reveal_btn, &keep_btn] {
+    for b in [&open_btn, &reveal_btn, &keep_btn, &compare_btn] {
         b.set_sensitive(false);
     }
-    let p = Preview { root, media, name, facts, keep_btn, open_btn, reveal_btn, current: Cell::new(None) };
+    let p = Preview { root, media, name, facts, keep_btn, compare_btn, open_btn, reveal_btn, current: Cell::new(None) };
     p.open_btn.connect_clicked(|b| {
         if let Some(path) = unsafe { b.data::<PathBuf>("path") } {
             open(unsafe { path.as_ref() });
@@ -931,7 +1020,7 @@ fn clear_preview(ui: &Ui) {
         ui.preview.facts.remove(&c);
     }
     clear_media(&ui.preview.media, "image-x-generic-symbolic");
-    for b in [&ui.preview.open_btn, &ui.preview.reveal_btn, &ui.preview.keep_btn] {
+    for b in [&ui.preview.open_btn, &ui.preview.reveal_btn, &ui.preview.keep_btn, &ui.preview.compare_btn] {
         b.set_sensitive(false);
     }
 }
@@ -950,6 +1039,7 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
     }
     p.open_btn.set_sensitive(true);
     p.reveal_btn.set_sensitive(true);
+    p.compare_btn.set_sensitive(true);
     let is_keeper = s.sel.keeper.get(g) == Some(&f);
     p.keep_btn.set_sensitive(!is_keeper && !file.reference);
     p.keep_btn.set_label(if file.reference { "Protected: always kept" } else if is_keeper { "This copy is kept" } else { "Keep This One" });
@@ -1046,6 +1136,198 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         row.set_subtitle_selectable(true);
         p.facts.append(&row);
     }
+}
+
+/// Side-by-side view of every file in a group: picture, status and the facts that tell copies apart.
+fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
+    let dialog = adw::Dialog::builder().title("Compare").content_width(1100).content_height(680).build();
+    let tv = adw::ToolbarView::new();
+    let hb = adw::HeaderBar::new();
+    tv.add_top_bar(&hb);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    body.set_margin_top(12);
+    body.set_margin_bottom(18);
+    body.set_margin_start(18);
+    body.set_margin_end(18);
+    let scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Automatic).hscrollbar_policy(gtk::PolicyType::Automatic).child(&body).vexpand(true).build();
+    tv.set_content(Some(&scroll));
+    dialog.set_child(Some(&tv));
+    let render: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let f: Rc<dyn Fn()> = {
+        let (app, ui, body, dialog, render) = (app.clone(), ui.clone(), body.clone(), dialog.clone(), render.clone());
+        Rc::new(move || {
+            while let Some(c) = body.first_child() {
+                body.remove(&c);
+            }
+            let s = app.state.borrow();
+            let Some(r) = s.result.clone() else { return };
+            let grp = &r.groups[g];
+            dialog.set_title(&match grp.kind {
+                MatchKind::Exact => format!("Compare · {} identical files", grp.members.len()),
+                MatchKind::Similar => format!("Compare · {} similar files ({}% {})", grp.members.len(), grp.score, grp.detector),
+            });
+            // Values that differ between members are worth highlighting.
+            let sizes: HashSet<u64> = grp.members.iter().map(|&m| r.files[m].size).collect();
+            let dims: HashSet<(Option<u32>, Option<u32>)> = grp.members.iter().map(|&m| (r.files[m].media.width, r.files[m].media.height)).collect();
+            let best_size = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
+            for &m in &grp.members {
+                let file = &r.files[m];
+                let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                card.set_width_request(300);
+                card.add_css_class("card");
+                card.add_css_class("compare-card");
+                let media = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                media.add_css_class("preview-frame");
+                media.set_size_request(300, 240);
+                match file.category {
+                    Category::Photo => match gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file.path, 900, 900, true) {
+                        Ok(pb) => {
+                            let pic = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&pb));
+                            pic.set_content_fit(gtk::ContentFit::Contain);
+                            pic.set_vexpand(true);
+                            pic.set_can_shrink(true);
+                            media.append(&pic);
+                        }
+                        Err(_) => clear_media(&media, "image-missing-symbolic"),
+                    },
+                    Category::Video => {
+                        clear_media(&media, "video-x-generic-symbolic");
+                        let (path, dur, media2) = (file.path.clone(), file.media.duration_s.unwrap_or(0.0), media.clone());
+                        let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(1);
+                        std::thread::spawn(move || {
+                            let _ = tx.send_blocking(video_still(&path, dur));
+                        });
+                        glib::spawn_future_local(async move {
+                            if let Ok(Some(img)) = rx.recv().await {
+                                let pic = gtk::Picture::for_filename(&img);
+                                pic.set_content_fit(gtk::ContentFit::Contain);
+                                pic.set_vexpand(true);
+                                pic.set_can_shrink(true);
+                                while let Some(c) = media2.first_child() {
+                                    media2.remove(&c);
+                                }
+                                media2.append(&pic);
+                            }
+                        });
+                    }
+                    c => clear_media(&media, category_icon(c)),
+                }
+                card.append(&media);
+                let inner = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                inner.set_margin_start(12);
+                inner.set_margin_end(12);
+                inner.set_margin_bottom(12);
+                let is_keeper = s.sel.keeper.get(g) == Some(&m);
+                let (badge, cls) = if file.reference {
+                    ("PROTECTED", "protected-badge")
+                } else if is_keeper {
+                    ("KEEP", "keeper-badge")
+                } else if s.sel.marked[m] {
+                    ("SELECTED FOR REMOVAL", "similar-badge")
+                } else {
+                    ("NOT SELECTED", "dim-label")
+                };
+                let b = gtk::Label::new(Some(badge));
+                b.add_css_class(cls);
+                b.set_xalign(0.0);
+                inner.append(&b);
+                let name = gtk::Label::new(Some(&file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                name.add_css_class("heading");
+                name.set_xalign(0.0);
+                name.set_wrap(true);
+                name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                name.set_selectable(true);
+                inner.append(&name);
+                let mut facts: Vec<(&str, String, bool)> = vec![
+                    ("Folder", home_relative(file.path.parent().unwrap_or(&file.path)), false),
+                    ("Size", fmt_size(file.size), sizes.len() > 1 && file.size == best_size),
+                    ("Modified", fmt_time_ns(file.mtime_ns), false),
+                ];
+                if let (Some(w), Some(h)) = (file.media.width, file.media.height) {
+                    if w > 0 {
+                        let top = dims.len() > 1 && grp.members.iter().all(|&o| (r.files[o].media.width.unwrap_or(0) as u64 * r.files[o].media.height.unwrap_or(0) as u64) <= w as u64 * h as u64);
+                        facts.push(("Dimensions", format!("{} × {}", w, h), top));
+                    }
+                }
+                let d = details(file);
+                if !d.is_empty() && file.category != Category::Photo {
+                    facts.push(("Media", d, false));
+                }
+                if let Some(t) = &file.media.taken {
+                    facts.push(("Taken", t.clone(), false));
+                }
+                if let Some(t) = &file.media.title {
+                    facts.push(("Title", t.clone(), false));
+                }
+                if let Some(a) = &file.media.artist {
+                    facts.push((if file.category == Category::Music { "Artist" } else { "Author" }, a.clone(), false));
+                }
+                let grid = gtk::Grid::builder().column_spacing(10).row_spacing(3).build();
+                for (i, (k, v, hi)) in facts.into_iter().enumerate() {
+                    let kl = gtk::Label::new(Some(k));
+                    kl.add_css_class("dim-label");
+                    kl.set_xalign(0.0);
+                    kl.set_valign(gtk::Align::Start);
+                    let vl = gtk::Label::new(Some(&v));
+                    vl.set_xalign(0.0);
+                    vl.set_wrap(true);
+                    vl.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    vl.set_hexpand(true);
+                    vl.set_selectable(true);
+                    if hi {
+                        vl.add_css_class("keeper-badge");
+                        vl.set_tooltip_text(Some("Best in this group"));
+                    }
+                    grid.attach(&kl, 0, i as i32, 1, 1);
+                    grid.attach(&vl, 1, i as i32, 1, 1);
+                }
+                inner.append(&grid);
+                let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                spacer.set_vexpand(true);
+                inner.append(&spacer);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                row.set_homogeneous(true);
+                let open_b = gtk::Button::with_label("Open");
+                {
+                    let p = file.path.clone();
+                    open_b.connect_clicked(move |_| open(&p));
+                }
+                let keep_b = gtk::Button::with_label(if file.reference { "Protected" } else if is_keeper { "Kept" } else { "Keep This One" });
+                keep_b.set_sensitive(!is_keeper && !file.reference);
+                if !is_keeper && !file.reference {
+                    keep_b.add_css_class("suggested-action");
+                }
+                {
+                    let (app, ui, render) = (app.clone(), ui.clone(), render.clone());
+                    keep_b.connect_clicked(move |_| {
+                        {
+                            let mut s = app.state.borrow_mut();
+                            let Some(r) = s.result.clone() else { return };
+                            let remark = s.sel.marked.iter().enumerate().any(|(i, mk)| *mk && r.groups[g].members.contains(&i));
+                            set_keeper(&r, &mut s.sel, g, m, remark);
+                        }
+                        ui.refresh_group(g);
+                        ui.update_summary(&app);
+                        show_preview(&app, &ui, g, m);
+                        let render = render.clone();
+                        glib::idle_add_local_once(move || {
+                            if let Some(f) = render.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    });
+                }
+                row.append(&open_b);
+                row.append(&keep_b);
+                inner.append(&row);
+                card.append(&inner);
+                body.append(&card);
+            }
+        })
+    };
+    *render.borrow_mut() = Some(f.clone());
+    f();
+    dialog.present(Some(&app.window));
 }
 
 fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {

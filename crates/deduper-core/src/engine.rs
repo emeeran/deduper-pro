@@ -10,10 +10,33 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress) + Sync)) -> ScanResult {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(opts.threads.unwrap_or(0)).build();
+    let low = opts.low_priority;
+    if low {
+        lower_priority();
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(opts.threads.unwrap_or(0))
+        .start_handler(move |_| {
+            if low {
+                lower_priority();
+            }
+        })
+        .build();
     match pool {
         Ok(p) => p.install(|| scan_inner(opts, cancel, progress)),
         Err(_) => scan_inner(opts, cancel, progress),
+    }
+}
+
+/// Nice 10 and the idle I/O class for the calling thread (Linux; errors are ignored).
+fn lower_priority() {
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+        // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0))
+        const IOPRIO_CLASS_IDLE: libc::c_long = 3;
+        const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
+        libc::syscall(libc::SYS_ioprio_set, 1 as libc::c_long, tid as libc::c_long, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT);
     }
 }
 

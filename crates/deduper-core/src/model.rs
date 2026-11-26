@@ -111,6 +111,8 @@ pub struct ScanOptions {
     /// Path to the fingerprint cache. None disables caching.
     pub cache_path: Option<PathBuf>,
     pub threads: Option<usize>,
+    /// Run worker threads at low CPU and idle I/O priority so the desktop stays responsive.
+    pub low_priority: bool,
 }
 
 impl Default for ScanOptions {
@@ -137,6 +139,7 @@ impl Default for ScanOptions {
             thresholds: Thresholds::default(),
             cache_path: crate::paths::cache_db(),
             threads: None,
+            low_priority: false,
         }
     }
 }

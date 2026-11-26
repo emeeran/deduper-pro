@@ -20,6 +20,10 @@ install -Dm644 data/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg \
   "$STAGE/usr/share/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg"
 install -Dm644 data/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg \
   "$STAGE/usr/share/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg"
+for size in 16 24 32 48 64 128 256 512; do
+  install -Dm644 "data/icons/hicolor/${size}x${size}/apps/dev.deduper.Deduper.png" \
+    "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/dev.deduper.Deduper.png"
+done
 DOC="$STAGE/usr/share/doc/$PKG"
 install -Dm644 README.md "$DOC/README.md"
 cat > "$DOC/copyright" <<COPY

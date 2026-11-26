@@ -140,31 +140,46 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     // Options.
     let opts = adw::PreferencesGroup::new();
     opts.set_title("Options");
-    let size_row = adw::ComboRow::builder().title("Ignore files smaller than").model(&gtk::StringList::new(&["Any size", "1 KB", "100 KB", "1 MB", "10 MB"])).selected(1).build();
+    const MIN_SIZES: [u64; 5] = [1, 1024, 100_000, 1_000_000, 10_000_000];
+    const MAX_SIZES: [Option<u64>; 5] = [None, Some(100_000_000), Some(1_000_000_000), Some(4_000_000_000), Some(10_000_000_000)];
+    let (min0, max0, strict0, hidden0) = {
+        let s = app.state.borrow();
+        (MIN_SIZES.iter().position(|v| *v == s.min_size).unwrap_or(1), MAX_SIZES.iter().position(|v| *v == s.max_size).unwrap_or(0), s.strictness, s.include_hidden)
+    };
+    let size_row = adw::ComboRow::builder().title("Ignore files smaller than").model(&gtk::StringList::new(&["Any size", "1 KB", "100 KB", "1 MB", "10 MB"])).selected(min0 as u32).build();
     {
         let app = app.clone();
         size_row.connect_selected_notify(move |r| {
-            app.state.borrow_mut().min_size = [1, 1024, 100_000, 1_000_000, 10_000_000][r.selected() as usize % 5];
+            app.state.borrow_mut().min_size = MIN_SIZES[r.selected() as usize % 5];
+        });
+    }
+    let max_row = adw::ComboRow::builder().title("Ignore files larger than").model(&gtk::StringList::new(&["No limit", "100 MB", "1 GB", "4 GB", "10 GB"])).selected(max0 as u32).build();
+    {
+        let app = app.clone();
+        max_row.connect_selected_notify(move |r| {
+            app.state.borrow_mut().max_size = MAX_SIZES[r.selected() as usize % 5];
         });
     }
     let strict_row = adw::ComboRow::builder()
         .title("Similarity")
         .subtitle("How alike photos, songs, videos and documents must be")
         .model(&gtk::StringList::new(&["Strict (fewest false matches)", "Balanced", "Loose (finds more, review carefully)"]))
-        .selected(1)
+        .selected(strict0)
         .build();
     {
         let app = app.clone();
         strict_row.connect_selected_notify(move |r| app.state.borrow_mut().strictness = r.selected());
     }
-    let hidden_row = adw::SwitchRow::builder().title("Include hidden files and folders").build();
+    let hidden_row = adw::SwitchRow::builder().title("Include hidden files and folders").active(hidden0).build();
     {
         let app = app.clone();
         hidden_row.connect_active_notify(move |r| app.state.borrow_mut().include_hidden = r.is_active());
     }
     opts.add(&size_row);
+    opts.add(&max_row);
     opts.add(&strict_row);
     opts.add(&hidden_row);
+    opts.add(&build_excludes(app));
     page.append(&opts);
 
     // Start.
@@ -189,10 +204,106 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             sub.set_text(&format!("{}: {}", m.title(), m.long()));
         }));
     }
-    sub.set_text(&format!("{}: {}", ScanMode::Exact.title(), ScanMode::Exact.long()));
+    let m0 = app.state.borrow().mode;
+    sub.set_text(&format!("{}: {}", m0.title(), m0.long()));
 
     let clamp = adw::Clamp::builder().maximum_size(820).child(&page).build();
     gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build().upcast()
+}
+
+/// "Skip folders and patterns": user exclusions, shown as removable rows plus an entry to add more.
+fn build_excludes(app: &Rc<App>) -> adw::ExpanderRow {
+    let exp = adw::ExpanderRow::builder().title("Skip folders and patterns").build();
+    exp.add_prefix(&gtk::Image::from_icon_name("action-unavailable-symbolic"));
+    let entry = adw::EntryRow::builder().title("Add a pattern, e.g. *.tmp or Steam").show_apply_button(true).build();
+    let pick = gtk::Button::from_icon_name("folder-open-symbolic");
+    pick.add_css_class("flat");
+    pick.set_valign(gtk::Align::Center);
+    pick.set_tooltip_text(Some("Choose a folder to skip"));
+    entry.add_suffix(&pick);
+    let rows: Rc<std::cell::RefCell<Vec<adw::ActionRow>>> = Rc::default();
+    let refresh: Rc<std::cell::RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let f: Rc<dyn Fn()> = {
+        let app = app.clone();
+        let exp = exp.clone();
+        let rows = rows.clone();
+        let refresh = refresh.clone();
+        Rc::new(move || {
+            for r in rows.borrow_mut().drain(..) {
+                exp.remove(&r);
+            }
+            let list = app.state.borrow().excludes.clone();
+            exp.set_subtitle(&if list.is_empty() {
+                "Built-in: .git, node_modules, caches, Trash, dupes-found".to_string()
+            } else {
+                format!("{} of your own, plus the built-in ones", list.len())
+            });
+            for (i, e) in list.iter().enumerate() {
+                let row = adw::ActionRow::builder().title(glib::markup_escape_text(e).as_str()).build();
+                let rm = gtk::Button::from_icon_name("edit-delete-symbolic");
+                rm.add_css_class("flat");
+                rm.set_valign(gtk::Align::Center);
+                rm.set_tooltip_text(Some("Stop skipping this"));
+                let app = app.clone();
+                let refresh = refresh.clone();
+                rm.connect_clicked(move |_| {
+                    app.state.borrow_mut().excludes.remove(i);
+                    let refresh = refresh.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(f) = refresh.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                });
+                row.add_suffix(&rm);
+                exp.add_row(&row);
+                rows.borrow_mut().push(row);
+            }
+        })
+    };
+    *refresh.borrow_mut() = Some(f.clone());
+    exp.add_row(&entry);
+    f();
+    let add = {
+        let app = app.clone();
+        let f = f.clone();
+        Rc::new(move |v: String| {
+            let v = v.trim().to_string();
+            if v.is_empty() {
+                return;
+            }
+            {
+                let mut s = app.state.borrow_mut();
+                if !s.excludes.contains(&v) {
+                    s.excludes.push(v);
+                }
+            }
+            f();
+            app.save_settings();
+        })
+    };
+    {
+        let add = add.clone();
+        entry.connect_apply(move |e| {
+            add(e.text().to_string());
+            e.set_text("");
+        });
+    }
+    {
+        let app = app.clone();
+        pick.connect_clicked(move |_| {
+            let dlg = gtk::FileDialog::builder().title("Skip this folder").modal(true).build();
+            let add = add.clone();
+            dlg.select_folder(Some(&app.window), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res {
+                    if let Some(p) = file.path() {
+                        add(p.to_string_lossy().into_owned());
+                    }
+                }
+            });
+        });
+    }
+    exp
 }
 
 pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {

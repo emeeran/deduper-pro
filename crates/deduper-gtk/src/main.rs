@@ -26,6 +26,9 @@ const CSS: &str = r#"
 .similar-badge { color: @accent_color; font-weight: 700; font-size: 0.85em; }
 .preview-frame { background-color: alpha(@window_fg_color, 0.04); border-radius: 12px; }
 .sidebar-mode { padding: 10px 8px; }
+.brand-name { font-size: 1.35em; font-weight: 800; letter-spacing: -0.02em; }
+.brand-tag { font-size: 0.72em; font-weight: 700; letter-spacing: 0.14em; opacity: 0.6; }
+.compare-card { min-height: 420px; }
 .mode-desc { opacity: 0.7; font-size: 0.9em; }
 columnview > listview > row { padding-top: 0; padding-bottom: 0; }
 columnview > listview > row > cell { padding-top: 5px; padding-bottom: 5px; }
@@ -34,6 +37,9 @@ columnview > listview > row > cell { padding-top: 5px; padding-bottom: 5px; }
 "#;
 
 fn main() -> glib::ExitCode {
+    // Matches the desktop file name, so docks and the X11 WM_CLASS pick up our icon.
+    glib::set_prgname(Some(APP_ID));
+    glib::set_application_name("Deduper");
     let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_startup(|_| {
         register_icons();
@@ -85,8 +91,128 @@ fn sidebar_row(icon: &str, title: &str, desc: &str) -> gtk::ListBoxRow {
     row
 }
 
+/// Logo and wordmark at the top of the sidebar.
+fn brand_header() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    b.set_margin_top(16);
+    b.set_margin_start(16);
+    b.set_margin_end(12);
+    b.set_margin_bottom(6);
+    let logo = gtk::Image::from_icon_name(APP_ID);
+    logo.set_pixel_size(44);
+    logo.set_tooltip_text(Some("Deduper"));
+    let v = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    v.set_valign(gtk::Align::Center);
+    let name = gtk::Label::new(Some("Deduper"));
+    name.set_xalign(0.0);
+    name.add_css_class("brand-name");
+    let tag = gtk::Label::new(Some("ONE OF EVERYTHING"));
+    tag.set_xalign(0.0);
+    tag.add_css_class("brand-tag");
+    v.append(&name);
+    v.append(&tag);
+    b.append(&logo);
+    b.append(&v);
+    b
+}
+
+const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkShortcutsWindow" id="shortcuts">
+    <property name="modal">1</property>
+    <child>
+      <object class="GtkShortcutsSection">
+        <property name="section-name">main</property>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title">Scanning</property>
+            <child><object class="GtkShortcutsShortcut"><property name="title">New scan</property><property name="accelerator">&lt;Ctrl&gt;n</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Start scan</property><property name="accelerator">&lt;Ctrl&gt;Return</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">History</property><property name="accelerator">&lt;Ctrl&gt;h</property></object></child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title">Reviewing results</property>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Select or unselect the highlighted file</property><property name="accelerator">space</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Compare the group side by side</property><property name="accelerator">&lt;Ctrl&gt;e</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Filter by path</property><property name="accelerator">&lt;Ctrl&gt;f</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Auto select (recommended)</property><property name="accelerator">&lt;Ctrl&gt;a</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Select none</property><property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;a</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Fix duplicates</property><property name="accelerator">Delete</property></object></child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title">General</property>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Keyboard shortcuts</property><property name="accelerator">&lt;Ctrl&gt;question</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Quit</property><property name="accelerator">&lt;Ctrl&gt;q</property></object></child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>"#;
+
+fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a: &Rc<App>) {
+    let add = |name: &str, f: Box<dyn Fn()>| {
+        let act = gio::SimpleAction::new(name, None);
+        act.connect_activate(move |_, _| f());
+        window.add_action(&act);
+    };
+    {
+        let a = a.clone();
+        add("new-scan", Box::new(move || a.go_setup()));
+    }
+    {
+        let a = a.clone();
+        add("history", Box::new(move || a.show_history()));
+    }
+    {
+        let a = a.clone();
+        add(
+            "start-scan",
+            Box::new(move || {
+                if a.stack.visible_child_name().as_deref() == Some("setup") {
+                    a.start_scan();
+                }
+            }),
+        );
+    }
+    {
+        let w = window.clone();
+        add("quit", Box::new(move || w.close()));
+    }
+    let builder = gtk::Builder::from_string(SHORTCUTS_UI);
+    if let Some(sw) = builder.object::<gtk::ShortcutsWindow>("shortcuts") {
+        window.set_help_overlay(Some(&sw));
+    }
+    // Activating the scan-done notification brings the window back.
+    let act = gio::SimpleAction::new("activate-window", None);
+    {
+        let w = window.clone();
+        act.connect_activate(move |_, _| w.present());
+    }
+    app.add_action(&act);
+    for (action, keys) in [
+        ("win.new-scan", &["<Ctrl>n"][..]),
+        ("win.start-scan", &["<Ctrl>Return"]),
+        ("win.history", &["<Ctrl>h"]),
+        ("win.quit", &["<Ctrl>q"]),
+        ("win.show-help-overlay", &["<Ctrl>question"]),
+        ("win.compare", &["<Ctrl>e"]),
+        ("win.find", &["<Ctrl>f"]),
+        ("win.auto-select", &["<Ctrl>a"]),
+        ("win.select-none", &["<Ctrl><Shift>a"]),
+        ("win.fix", &["Delete"]),
+    ] {
+        app.set_accels_for_action(action, keys);
+    }
+}
+
 fn build_window(app: &adw::Application) {
-    let window = adw::ApplicationWindow::builder().application(app).title("Deduper").default_width(1280).default_height(800).build();
+    let (w, h) = state::load_settings().map(|s| (s.width, s.height)).filter(|(w, h)| *w >= 600 && *h >= 400).unwrap_or((1280, 800));
+    let window = adw::ApplicationWindow::builder().application(app).title("Deduper").icon_name(APP_ID).default_width(w).default_height(h).build();
     window.set_size_request(360, 400);
 
     let toasts = adw::ToastOverlay::new();
@@ -113,6 +239,7 @@ fn build_window(app: &adw::Application) {
     side_label.set_margin_top(12);
     side_label.set_margin_bottom(4);
     let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    side_box.append(&brand_header());
     side_box.append(&side_label);
     side_box.append(&side_scroll);
     side_scroll.set_vexpand(true);
@@ -137,7 +264,8 @@ fn build_window(app: &adw::Application) {
             }
         });
     }
-    sidebar.select_row(sidebar.row_at_index(0).as_ref());
+    let saved_mode = ScanMode::ALL.iter().position(|m| *m == app_state.state.borrow().mode).unwrap_or(0);
+    sidebar.select_row(sidebar.row_at_index(saved_mode as i32).as_ref());
 
     let header = adw::HeaderBar::new();
     let title = adw::WindowTitle::new("Deduper", "Find and clean duplicate files");
@@ -157,6 +285,7 @@ fn build_window(app: &adw::Application) {
             let d = adw::AboutDialog::builder()
                 .application_name("Deduper")
                 .application_icon(APP_ID)
+                .developer_name("Deduper contributors")
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments("A small, careful duplicate finder for documents, ebooks, photos, videos and music. Nothing is removed without a dry run, and every move can be undone.")
                 .license_type(gtk::License::MitX11)
@@ -165,6 +294,18 @@ fn build_window(app: &adw::Application) {
         });
     }
     header.pack_end(&about);
+    let keys_btn = gtk::Button::from_icon_name("input-keyboard-symbolic");
+    keys_btn.set_tooltip_text(Some("Keyboard shortcuts (Ctrl+?)"));
+    keys_btn.set_action_name(Some("win.show-help-overlay"));
+    header.pack_end(&keys_btn);
+    install_shortcuts(app, &window, &app_state);
+    {
+        let a = app_state.clone();
+        window.connect_close_request(move |_| {
+            a.save_settings();
+            glib::Propagation::Proceed
+        });
+    }
 
     let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
     paned.set_start_child(Some(&side_box));

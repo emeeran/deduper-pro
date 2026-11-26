@@ -9,3 +9,4 @@ Type=Application
 Categories=Utility;FileTools;GTK;
 Keywords=duplicate;dupe;clean;space;photos;music;
 StartupNotify=true
+StartupWMClass=dev.deduper.Deduper

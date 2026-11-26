@@ -24,6 +24,15 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2
+
+- New logo and app icon (sidebar, window, launcher, About).
+- Remembers folders, protected flags, scan type, sizes, strictness and action between launches (`~/.config/deduper/settings.json`).
+- **Skip folders and patterns**: add folders or globs like `*.tmp` or `Steam` to leave out, on top of the built-in skips. Plus an "Ignore files larger than" limit.
+- **Compare Side by Side** (Ctrl+E): every file in a group next to each other with picture, status, size, date and dimensions; the best size and resolution are highlighted, and any card can be made the keeper.
+- Keyboard shortcuts (Ctrl+? lists them): Ctrl+N new scan, Ctrl+Enter start, Ctrl+F filter, Ctrl+A auto select, Ctrl+Shift+A select none, Delete fix, Ctrl+H history.
+- A desktop notification when a scan finishes in the background, and scans run at low CPU and idle disk priority so the desktop stays responsive.
+
 ## Safety
 
 These rules are enforced in the core library, not just the UI, and covered by `crates/deduper-core/tests/safety.rs`:
@@ -56,7 +65,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ## Install (Debian/Ubuntu .deb)
 
 ```sh
-sudo apt install ./deduper_0.1.2_amd64.deb
+sudo apt install ./deduper_0.2.0_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews) and `poppler-utils` (PDF text). The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
