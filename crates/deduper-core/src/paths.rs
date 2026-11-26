@@ -1,4 +1,5 @@
 //! XDG locations used by Deduper.
+use std::path::Path;
 use std::path::PathBuf;
 
 fn env_dir(var: &str, fallback: &str) -> Option<PathBuf> {
@@ -67,4 +68,86 @@ pub fn stale_days() -> i64 {
 
 pub fn config_dir() -> Option<PathBuf> {
     env_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("deduper"))
+}
+
+/// What kind of storage a path lives on; decides read order and parallelism.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveKind {
+    Ssd,
+    Hdd,
+    Network,
+    Unknown,
+}
+
+pub fn drive_kind(path: &Path) -> DriveKind {
+    use std::os::unix::fs::MetadataExt;
+    let mut p = path.to_path_buf();
+    while !p.exists() {
+        if !p.pop() {
+            return DriveKind::Unknown;
+        }
+    }
+    // Network and FUSE file systems by statfs magic.
+    if let Ok(c) = std::ffi::CString::new(p.as_os_str().to_string_lossy().as_bytes()) {
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0 {
+            let t = st.f_type as u64;
+            const NFS: u64 = 0x6969;
+            const SMB: u64 = 0x517B;
+            const SMB2: u64 = 0xFE53_4D42;
+            const CIFS: u64 = 0xFF53_4D42;
+            const FUSE: u64 = 0x6573_5546;
+            const CEPH: u64 = 0x00C3_6400;
+            const AFS: u64 = 0x5346_414F;
+            if matches!(t, NFS | SMB | SMB2 | CIFS | FUSE | CEPH | AFS) {
+                return DriveKind::Network;
+            }
+        }
+    }
+    let Ok(md) = std::fs::metadata(&p) else { return DriveKind::Unknown };
+    let dev = md.dev();
+    let (maj, min) = (libc::major(dev), libc::minor(dev));
+    // /sys/dev/block/MAJ:MIN is the partition; its queue lives on the parent disk.
+    let base = PathBuf::from(format!("/sys/dev/block/{}:{}", maj, min));
+    for q in [base.join("queue/rotational"), base.join("../queue/rotational")] {
+        if let Ok(v) = std::fs::read_to_string(&q) {
+            return if v.trim() == "1" { DriveKind::Hdd } else { DriveKind::Ssd };
+        }
+    }
+    DriveKind::Unknown
+}
+
+/// Physical byte offset of a file's first extent (FIEMAP), for reading spinning disks in order.
+pub fn physical_offset(path: &Path) -> Option<u64> {
+    use std::os::unix::io::AsRawFd;
+    #[repr(C)]
+    struct FiemapExtent {
+        fe_logical: u64,
+        fe_physical: u64,
+        fe_length: u64,
+        fe_reserved64: [u64; 2],
+        fe_flags: u32,
+        fe_reserved: [u32; 3],
+    }
+    #[repr(C)]
+    struct Fiemap {
+        fm_start: u64,
+        fm_length: u64,
+        fm_flags: u32,
+        fm_mapped_extents: u32,
+        fm_extent_count: u32,
+        fm_reserved: u32,
+        fm_extents: [FiemapExtent; 1],
+    }
+    const FS_IOC_FIEMAP: libc::c_ulong = 0xC020_660B;
+    let f = std::fs::File::open(path).ok()?;
+    let mut m: Fiemap = unsafe { std::mem::zeroed() };
+    m.fm_length = u64::MAX;
+    m.fm_extent_count = 1;
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), FS_IOC_FIEMAP as _, &mut m as *mut Fiemap) };
+    if r == 0 && m.fm_mapped_extents >= 1 {
+        Some(m.fm_extents[0].fe_physical)
+    } else {
+        None
+    }
 }

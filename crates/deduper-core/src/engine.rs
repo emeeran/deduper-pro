@@ -9,7 +9,36 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Pause or resume the running scan (workers wait at their next file).
+pub fn set_paused(p: bool) {
+    PAUSED.store(p, Ordering::Relaxed);
+}
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+/// Called by workers between files: blocks while paused, returns early on cancel.
+pub fn pause_point(cancel: &AtomicBool) {
+    while PAUSED.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress) + Sync)) -> ScanResult {
+    PAUSED.store(false, Ordering::Relaxed);
+    // Spinning disks and network shares get slower with many parallel readers: use two, and read
+    // in on-disk order. SSDs use every core.
+    let kinds: Vec<crate::paths::DriveKind> = opts.roots.iter().map(|r| crate::paths::drive_kind(&r.path)).collect();
+    let slow = kinds.iter().any(|k| matches!(k, crate::paths::DriveKind::Hdd | crate::paths::DriveKind::Network));
+    let mut opts_local = opts.clone();
+    let opts = if slow && opts.threads.is_none() {
+        opts_local.threads = Some(2);
+        opts_local.disk_order = kinds.iter().any(|k| *k == crate::paths::DriveKind::Hdd);
+        &opts_local
+    } else {
+        opts
+    };
     let low = opts.low_priority;
     if low {
         lower_priority();
@@ -59,6 +88,7 @@ fn analyze<P: Send>(
     let results: Vec<(usize, Result<(P, Option<MediaInfo>), String>)> = idxs
         .par_iter()
         .map(|&i| {
+            pause_point(cancel);
             if cancel.load(Ordering::Relaxed) {
                 return (i, Err("cancelled".to_string()));
             }
@@ -101,8 +131,10 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     // 1. Walk.
     progress(Progress { stage: Stage::Walking, done: 0, total: 0, bytes: 0, files_seen: 0 });
     let walker = Walker::new(opts, cancel);
+    let placeholders = walker.placeholders_handle();
     let (mut files, walk_errors) = walker.run(&|n, b| progress(Progress { stage: Stage::Walking, done: n, total: 0, bytes: b, files_seen: n }));
     result.errors.extend(walk_errors);
+    let walker_placeholders = placeholders.load(Ordering::Relaxed);
     result.stats.files_seen = files.len() as u64;
     result.stats.bytes_seen = files.iter().map(|f| f.size).sum();
 
@@ -113,7 +145,13 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     cache.preload(&files);
 
     // 2. Exact pipeline (also used to annotate byte-identical members of similar groups).
-    let ex = exact::find_exact(&files, &cache, cancel, &mut result.stats, progress);
+    let ex = exact::find_exact(&files, &cache, cancel, &mut result.stats, progress, opts.disk_order);
+    if opts.threads == Some(2) && opts.disk_order {
+        result.notes.push("Spinning disk detected: files were read in on-disk order with two readers.".into());
+    }
+    if walker_placeholders > 0 {
+        result.notes.push(format!("{} online-only cloud files were skipped (not downloaded).", walker_placeholders));
+    }
     result.errors.extend(ex.errors);
     result.already_linked = ex.linked;
     cache.flush();

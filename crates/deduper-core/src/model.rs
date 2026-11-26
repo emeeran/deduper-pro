@@ -116,6 +116,8 @@ pub struct ScanOptions {
     pub threads: Option<usize>,
     /// Run worker threads at low CPU and idle I/O priority so the desktop stays responsive.
     pub low_priority: bool,
+    /// Hash candidates in physical on-disk order (set automatically for spinning disks).
+    pub disk_order: bool,
 }
 
 impl Default for ScanOptions {
@@ -143,6 +145,7 @@ impl Default for ScanOptions {
             cache_path: crate::paths::cache_db(),
             threads: None,
             low_priority: false,
+            disk_order: false,
         }
     }
 }

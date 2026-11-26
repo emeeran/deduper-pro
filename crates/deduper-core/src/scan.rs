@@ -23,6 +23,7 @@ pub struct Walker<'a> {
     out: Mutex<Vec<FileEntry>>,
     errors: Mutex<Vec<(PathBuf, String)>>,
     visited_dirs: Mutex<HashSet<(u64, u64)>>,
+    placeholders: std::sync::Arc<AtomicU64>,
 }
 
 pub fn build_globset(patterns: &[String]) -> GlobSet {
@@ -52,7 +53,13 @@ impl<'a> Walker<'a> {
             out: Mutex::new(Vec::new()),
             errors: Mutex::new(Vec::new()),
             visited_dirs: Mutex::new(HashSet::new()),
+            placeholders: Default::default(),
         }
+    }
+
+    /// Count of online-only cloud placeholders skipped (shared so it survives `run`).
+    pub fn placeholders_handle(&self) -> std::sync::Arc<AtomicU64> {
+        self.placeholders.clone()
     }
 
     pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>) {
@@ -166,6 +173,14 @@ impl<'a> Walker<'a> {
                 return;
             }
         }
+        // Online-only cloud files (Nextcloud/ownCloud virtual files, OneDrive/Dropbox placeholders):
+        // no data on disk, and opening them would start a download.
+        let lname = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if md.blocks() == 0 && size > 4096 || lname.ends_with(".nextcloud") || lname.ends_with(".owncloud") || lname.ends_with(".icloud") {
+            self.placeholders.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        crate::engine::pause_point(self.cancel);
         let mut head = [0u8; 68];
         let n = fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
         let category = category::detect(path, &head[..n]);

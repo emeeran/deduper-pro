@@ -106,6 +106,7 @@ pub fn find_exact(
     cancel: &AtomicBool,
     stats: &mut ScanStats,
     progress: &(dyn Fn(Progress) + Sync),
+    disk_order: bool,
 ) -> ExactOutput {
     let mut errors = Vec::new();
     progress(Progress { stage: Stage::SizeBucketing, done: 0, total: files.len() as u64, bytes: 0, files_seen: files.len() as u64 });
@@ -146,10 +147,16 @@ pub fn find_exact(
     let done = AtomicU64::new(0);
     let hits = AtomicU64::new(0);
     let bytes = AtomicU64::new(0);
-    let flat: Vec<usize> = candidates.iter().flatten().copied().collect();
+    let mut flat: Vec<usize> = candidates.iter().flatten().copied().collect();
+    if disk_order {
+        let mut keyed: Vec<(u64, usize)> = flat.iter().map(|&i| (crate::paths::physical_offset(&files[i].path).unwrap_or(u64::MAX), i)).collect();
+        keyed.sort();
+        flat = keyed.into_iter().map(|(_, i)| i).collect();
+    }
     let partial: Vec<(usize, Result<u64, String>)> = flat
         .par_iter()
         .map(|&i| {
+            crate::engine::pause_point(cancel);
             if cancel.load(Ordering::Relaxed) {
                 return (i, Err("cancelled".into()));
             }
@@ -183,17 +190,22 @@ pub fn find_exact(
     }
 
     // 4. Full hash for partial collisions. Small files whose partial hash covered the whole file skip this.
-    let need_full: Vec<usize> = by_partial
+    let mut need_full: Vec<usize> = by_partial
         .values()
         .filter(|v| v.len() > 1)
         .flat_map(|v| v.iter().copied())
         .collect();
+    if disk_order {
+        let pos: HashMap<usize, usize> = flat.iter().enumerate().map(|(p, &i)| (i, p)).collect();
+        need_full.sort_by_key(|i| pos.get(i).copied().unwrap_or(usize::MAX));
+    }
     let total_bytes: u64 = need_full.iter().map(|&i| files[i].size).sum();
     let done = AtomicU64::new(0);
     let fb = AtomicU64::new(0);
     let full: Vec<(usize, Result<[u8; 32], String>)> = need_full
         .par_iter()
         .map(|&i| {
+            crate::engine::pause_point(cancel);
             if cancel.load(Ordering::Relaxed) {
                 return (i, Err("cancelled".into()));
             }
