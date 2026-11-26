@@ -9,7 +9,7 @@ BuildArch:      x86_64
 AutoReqProv:    yes
 Requires:       gtk4 >= 4.14, libadwaita >= 1.5
 Requires:       chromaprint-tools, poppler-utils, libnotify
-Recommends:     ffmpeg-free, libheif-tools
+Recommends:     ffmpeg-free, libheif-tools, rclone
 Suggests:       nautilus-python
 
 %description
@@ -26,5 +26,8 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Thu Nov 26 2026 Deduper contributors - 0.2.2-1
+- Cloud drives through rclone (Google Drive, OneDrive, Dropbox, Box, pCloud, MEGA).
+
 * Thu Nov 26 2026 Deduper contributors - 0.2.1-1
 - See README for the 0.2.1 changes.

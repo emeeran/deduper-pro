@@ -1,8 +1,8 @@
 //! Shared application state and the actions that move between pages.
+use adw::prelude::*;
 use deduper_core::plan::Action;
 use deduper_core::rules::{default_rules, Rule, Selection};
 use deduper_core::{engine, Category, Modes, Progress, Root, ScanOptions, ScanResult, Stage, Thresholds};
-use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -428,6 +428,41 @@ impl App {
             return;
         }
         let opts = self.scan_options();
+        let cloud = opts.roots.iter().filter(|r| deduper_core::cloud::is_cloud_path(&r.path)).count();
+        if cloud > 0 && cloud < opts.roots.len() {
+            // Cloud drives are compared by provider checksums, local folders by content: one kind per scan.
+            let d = adw::AlertDialog::new(
+                Some("Scan cloud drives or this computer?"),
+                Some("Cloud drives and folders on this computer are scanned separately. Your list stays as it is."),
+            );
+            d.add_response("cancel", "Cancel");
+            d.add_response("local", "This Computer");
+            d.add_response("cloud", "Cloud Drives");
+            d.set_response_appearance("cloud", adw::ResponseAppearance::Suggested);
+            d.set_default_response(Some("cloud"));
+            d.set_close_response("cancel");
+            let app = self.clone();
+            d.connect_response(None, move |_, resp| {
+                if resp != "cancel" {
+                    app.start_scan_with(Some(resp == "cloud"));
+                }
+            });
+            d.present(Some(&self.window));
+            return;
+        }
+        self.run_scan(opts);
+    }
+
+    /// Scan only the cloud drives (Some(true)) or only local folders (Some(false)) of the list.
+    pub fn start_scan_with(self: &Rc<Self>, cloud: Option<bool>) {
+        let mut opts = self.scan_options();
+        if let Some(c) = cloud {
+            opts.roots.retain(|r| deduper_core::cloud::is_cloud_path(&r.path) == c);
+        }
+        self.run_scan(opts);
+    }
+
+    fn run_scan(self: &Rc<Self>, opts: ScanOptions) {
         self.save_settings();
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.borrow_mut().cancel = Some(cancel.clone());

@@ -194,6 +194,7 @@ impl<'a> Walker<'a> {
             reference: self.opts.roots[root].reference,
             root,
             media: Default::default(),
+            remote_hashes: vec![],
         };
         self.out.lock().unwrap().push(entry);
     }

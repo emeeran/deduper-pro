@@ -12,7 +12,7 @@
       <li>Resized and re-saved photos, re-encoded music and video, the same text as PDF, EPUB or DOCX</li>
       <li>Protected folders are never changed, every group keeps a copy, and every move can be undone</li>
     </ul>
-    <p>Deduper works offline. It never sends your files or anything about them anywhere and has no telemetry.</p>
+    <p>Deduper works offline. It never sends your files or anything about them anywhere and has no telemetry. Cloud drives you add are reached through rclone, only to list their files and move duplicates within them.</p>
   </description>
   <developer id="dev.deduper"><name>Deduper contributors</name></developer>
   <launchable type="desktop-id">dev.deduper.Deduper.desktop</launchable>
@@ -20,6 +20,7 @@
   <categories><category>Utility</category></categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.2" date="2026-11-26"><description><p>Cloud drives: find exact duplicates on Google Drive, OneDrive, Dropbox, Box, pCloud and MEGA through rclone, using the checksums the provider keeps (nothing is downloaded), and move them to dupes-found on the same drive, undoable from History.</p></description></release>
     <release version="0.2.1" date="2026-11-26"><description><p>HEIC, AVIF, RAW, MOBI/AZW3 and CBZ support, duplicate folders, Tidy up, thumbnail view, export, keeper rule editor, profiles, pause and resume, copy-on-write clones, a 15-second undo for permanent deletes, a weekly check and file manager integration.</p></description></release>
     <release version="0.2.0" date="2026-11-26"><description><p>New logo and icon. Remembers your folders and settings, skips folders and patterns you choose, compares a group side by side, adds keyboard shortcuts, notifies when a scan finishes and scans at low priority.</p></description></release>
     <release version="0.1.2" date="2026-11-26"/>

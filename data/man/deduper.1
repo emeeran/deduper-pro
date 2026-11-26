@@ -47,6 +47,12 @@ Find empty folders, empty files and broken links; with \-\-execute move them to 
 .BI "restore " BATCH_FOLDER
 Put files back from a batch's MANIFEST.jsonl, even without the journal.
 .TP
+.BR "cloud " [ list ]
+List the cloud drives set up in rclone.
+.TP
+.BI "cloud connect " "NAME TYPE"
+Sign in to a new drive (TYPE: drive, onedrive, dropbox, box, pcloud, mega); opens the browser.
+.TP
 .BR "cache " [ stats | clear ]
 Show or empty the fingerprint cache.
 .TP
@@ -90,6 +96,21 @@ Keeper rule to try first.
 .TP
 .B \-\-execute
 Really do it.
+.SH CLOUD DRIVES
+Any rclone remote can be a
+.IR PATH ,
+written
+.IR NAME : folder ,
+for example
+.BR "deduper scan gdrive:Photos \-\-ref gdrive:Library" .
+Files are compared by the checksums the provider stores; nothing is downloaded, and only exact
+copies are found. The only action is
+.BR "\-\-action move" ,
+which moves duplicates server\-side to
+.I dupes\-found/<batch>/
+inside the scanned folder; it is undoable. Cloud and local paths cannot be mixed in one scan.
+Needs
+.BR rclone (1).
 .SH FILES
 .TP
 .I ~/.config/deduper/config.toml
@@ -103,6 +124,7 @@ Fingerprint cache.
 .SH EXIT STATUS
 0 no duplicates, 1 duplicates found, 2 error.
 .SH PRIVACY
-Deduper works offline. It never sends files or anything about them anywhere.
+Deduper works offline. It never sends files or anything about them anywhere. Cloud drive scans talk only to your own drive, through rclone, and only list files.
 .SH SEE ALSO
-.BR deduper\-gtk (1)
+.BR deduper\-gtk (1),
+.BR rclone (1)

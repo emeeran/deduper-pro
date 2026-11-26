@@ -27,6 +27,9 @@ pub fn pause_point(cancel: &AtomicBool) {
 
 pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress) + Sync)) -> ScanResult {
     PAUSED.store(false, Ordering::Relaxed);
+    if opts.roots.iter().any(|r| crate::cloud::is_cloud_path(&r.path)) {
+        return crate::cloud::scan(opts, cancel, progress);
+    }
     // Spinning disks and network shares get slower with many parallel readers: use two, and read
     // in on-disk order. SSDs use every core.
     let kinds: Vec<crate::paths::DriveKind> = opts.roots.iter().map(|r| crate::paths::drive_kind(&r.path)).collect();

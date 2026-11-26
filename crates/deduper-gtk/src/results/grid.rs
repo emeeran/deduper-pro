@@ -209,7 +209,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             let num = ui.rows.borrow().iter().find_map(|r| if let Row::Header(gi, n) = r { (*gi == g).then_some(*n) } else { None }).unwrap_or(0);
             meta.set_text(&format!("Group {} · {}", num, fmt_size(file.size)));
             icon.set_icon_name(Some(super::category_icon(file.category)));
-            let visual = matches!(file.category, Category::Photo | Category::Video);
+            let visual = matches!(file.category, Category::Photo | Category::Video) && !deduper_core::cloud::is_cloud_path(&file.path);
             icon.set_visible(!visual);
             pic.set_visible(visual);
             if visual {

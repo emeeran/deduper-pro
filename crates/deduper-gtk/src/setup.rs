@@ -44,8 +44,17 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     add_btn.set_icon_name("folder-new-symbolic");
     let add_content = adw::ButtonContent::builder().icon_name("list-add-symbolic").label("Add Folder…").build();
     add_btn.set_child(Some(&add_content));
+    let cloud_btn = gtk::Button::new();
+    cloud_btn.add_css_class("flat");
+    cloud_btn.set_child(Some(&adw::ButtonContent::builder().icon_name("folder-remote-symbolic").label("Add Cloud Drive…").build()));
+    cloud_btn.set_tooltip_text(Some("Google Drive, OneDrive, Dropbox, Box, pCloud, MEGA and more, through rclone"));
+    {
+        let app = app.clone();
+        cloud_btn.connect_clicked(move |_| crate::cloud::open(&app));
+    }
     let hdr = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     hdr.append(&profiles_button(app));
+    hdr.append(&cloud_btn);
     hdr.append(&add_btn);
     folders.set_header_suffix(Some(&hdr));
     let list = gtk::ListBox::new();
@@ -70,9 +79,23 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
                 list.append(&row);
             }
             for (i, r) in roots.iter().enumerate() {
-                let row = adw::ActionRow::builder().title(home_relative(&r.path)).subtitle(r.path.display().to_string()).build();
+                let is_cloud = deduper_core::cloud::is_cloud_path(&r.path);
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&home_relative(&r.path)).as_str())
+                    .subtitle(if is_cloud {
+                        "Cloud drive · compared by the provider's checksums".to_string()
+                    } else {
+                        glib::markup_escape_text(&r.path.display().to_string()).to_string()
+                    })
+                    .build();
                 row.set_subtitle_lines(1);
-                row.add_prefix(&gtk::Image::from_icon_name(if r.reference { "channel-secure-symbolic" } else { "folder-symbolic" }));
+                row.add_prefix(&gtk::Image::from_icon_name(if r.reference {
+                    "channel-secure-symbolic"
+                } else if is_cloud {
+                    "folder-remote-symbolic"
+                } else {
+                    "folder-symbolic"
+                }));
                 let protect_lbl = gtk::Label::new(Some("Protected"));
                 protect_lbl.add_css_class("dim-label");
                 let sw = gtk::Switch::new();

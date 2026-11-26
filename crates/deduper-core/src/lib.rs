@@ -2,6 +2,7 @@
 //! validated action plans, and a journalled executor with undo.
 pub mod cache;
 pub mod category;
+pub mod cloud;
 pub mod engine;
 pub mod exact;
 pub mod exec;

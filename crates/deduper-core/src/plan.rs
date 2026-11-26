@@ -58,6 +58,9 @@ pub struct PlanOp {
     pub mode: u32,
     /// Destination for moves (other actions compute theirs at run time).
     pub dst: Option<PathBuf>,
+    /// Cloud files: the checksums seen at scan time, re-checked before the file is moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_hashes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +104,9 @@ pub fn move_destination(dir: &Path, batch: &str, src: &Path) -> PathBuf {
 }
 
 pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system: bool) -> Result<Plan, String> {
+    if crate::cloud::is_cloud_result(r) {
+        return crate::cloud::build_plan(r, sel, &action);
+    }
     let batch = batch_name();
     let mut ops = Vec::new();
     let mut warnings = Vec::new();
@@ -206,6 +212,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                 ino: f.ino,
                 mode: f.mode,
                 dst,
+                remote_hashes: vec![],
             });
         }
     }

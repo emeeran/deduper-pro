@@ -16,6 +16,9 @@ pub fn fmt_time_s(secs: i64) -> String {
 
 /// Show the file in the file manager (falls back to opening its folder).
 pub fn reveal(path: &Path) {
+    if deduper_core::cloud::is_cloud_path(path) {
+        return;
+    }
     let uri = gio::File::for_path(path).uri();
     let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE);
     if let Ok(conn) = conn {
@@ -41,6 +44,9 @@ pub fn reveal(path: &Path) {
 }
 
 pub fn open(path: &Path) {
+    if deduper_core::cloud::is_cloud_path(path) {
+        return;
+    }
     let _ = gio::AppInfo::launch_default_for_uri(&gio::File::for_path(path).uri(), gio::AppLaunchContext::NONE);
 }
 

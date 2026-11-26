@@ -441,6 +441,47 @@ def test_reflink_skips_cleanly_without_cow():
     else:
         assert {k: v[0] for k, v in before.items()} == {k: v[0] for k, v in after.items()}
 
+
+def test_cloud_drive_scan_move_and_undo():
+    """A cloud drive through rclone (a local-type remote stands in for Google Drive)."""
+    if not shutil.which("rclone"):
+        print("  (rclone not installed: skipped)")
+        return
+    fresh()
+    conf = os.path.join(HOME, "rclone.conf")
+    open(conf, "w").write("[mydrive]\ntype = local\n")
+    env = {"RCLONE_CONFIG": conf}
+    p = sh("cloud", "list", check=0, env_extra=env)
+    assert "mydrive:" in p.stdout, p.stdout
+    before = snapshot(LIB)
+    remote = f"mydrive:{LIB}"
+    p = sh("scan", remote, "--ref", f"mydrive:{LIB}/Protected", "--json", "-", "-q", env_extra=env)
+    assert p.returncode == 1, p.stderr
+    r = json.loads(p.stdout)
+    assert r["groups"] and all(g["kind"] == "exact" for g in r["groups"])
+    assert all(f["path"].startswith("mydrive:") and f["remote_hashes"] for f in r["files"])
+    assert any("Nothing was downloaded" in n for n in r["notes"]), r["notes"]
+    # Same exact groups as a local scan (hardlinks aside: a cloud drive has none, and a local-type
+    # remote cannot tell them apart).
+    local = json.loads(sh("scan", LIB, "--ref", f"{LIB}/Protected", "--json", "-", "-q").stdout)
+    sig = lambda rep: sorted(sorted(rep["files"][m]["path"].split(":", 1)[-1] for m in g["members"]) for g in rep["groups"] if g["kind"] == "exact" and "hardlink" not in str([rep["files"][m]["path"] for m in g["members"]]))
+    assert sig(r) == sig(local), (sig(r), sig(local))
+    # Only moves within the drive.
+    p = sh("scan", remote, "--action", "trash", "--execute", "-q", env_extra=env)
+    assert p.returncode == 2 and "dupes-found" in p.stderr, p.stderr
+    assert snapshot(LIB) == before
+    p = sh("scan", remote, "--ref", f"mydrive:{LIB}/Protected", "--action", "move", "--execute", "-q", check=0, env_extra=env)
+    assert "batch" in p.stdout, p.stdout
+    moved = [k for k in before if k not in snapshot(LIB)]
+    assert moved, "nothing moved"
+    assert os.path.isdir(f"{LIB}/dupes-found"), os.listdir(LIB)
+    assert not any(k.startswith("Protected/") for k in moved)
+    h = sh("history", check=0)
+    assert "cloud-move" in h.stdout, h.stdout
+    sh("undo", env_extra=env, check=0)
+    assert snapshot(LIB) == before, "undo did not restore the drive"
+    assert not os.path.exists(f"{LIB}/dupes-found")
+
 # ---------------------------------------------------------------- runner
 
 def main():

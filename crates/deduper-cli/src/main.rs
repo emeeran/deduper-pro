@@ -25,6 +25,9 @@ USAGE:
   deduper restore <BATCH_FOLDER> [--execute]
                                           Put files back using a batch's MANIFEST.jsonl (works
                                           even without the journal)
+  deduper cloud [list]                    Cloud drives set up in rclone (scan them as NAME:folder)
+  deduper cloud connect <NAME> <TYPE>     Sign in to a new drive: drive (Google Drive), onedrive,
+                                          dropbox, box, pcloud, mega (opens your browser)
   deduper cache [stats|clear]             Fingerprint cache size, or empty it
   deduper scheduled-check                 Scan the app's saved folders and notify when there is
                                           new duplicate space (used by the weekly timer)
@@ -51,6 +54,11 @@ ACTION OPTIONS:
   --avoid <PATH>       Keeper rule: avoid keeping files under PATH (repeatable)
   --keep <RULE>        Extra keeper rule first: oldest|newest|shortest|largest|quality
   --execute            Actually change files (otherwise a dry run)
+
+CLOUD DRIVES: any rclone remote works as a PATH, e.g. deduper scan gdrive:Photos --ref gdrive:Library.
+  Files are compared by the checksums the provider keeps (nothing is downloaded); exact copies
+  only. --action move moves them to dupes-found/ inside the scanned folder on the same drive
+  (server side, undoable); other actions are refused.
 
 CONFIG: ~/.config/deduper/config.toml sets defaults, for example
   mode = 'exact,photos'   min_size = 4096   exclude = ['*.tmp', 'Steam']
@@ -337,7 +345,7 @@ fn print_csv(r: &ScanResult) {
 const BASH_COMPLETION: &str = r#"_deduper() {
     local cur prev cmds opts
     cur="${COMP_WORDS[COMP_CWORD]}"; prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="scan apply undo history empty-old tidy restore cache scheduled-check completions help"
+    cmds="scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help"
     opts="--ref --mode --min-size --exclude --hidden --no-cache --threads --json --format --quiet --action --to --similar --prefer --avoid --keep --execute --last --days --version --help"
     case "$prev" in
         --mode) COMPREPLY=($(compgen -W "exact photos music videos docs names all" -- "$cur")); return;;
@@ -345,6 +353,7 @@ const BASH_COMPLETION: &str = r#"_deduper() {
         --keep) COMPREPLY=($(compgen -W "oldest newest shortest largest quality" -- "$cur")); return;;
         --format) COMPREPLY=($(compgen -W "text csv json" -- "$cur")); return;;
         cache) COMPREPLY=($(compgen -W "stats clear" -- "$cur")); return;;
+        cloud) COMPREPLY=($(compgen -W "list connect" -- "$cur")); return;;
         completions) COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")); return;;
         --ref|--to|--prefer|--avoid|--json) COMPREPLY=($(compgen -d -- "$cur")); return;;
     esac
@@ -357,7 +366,7 @@ complete -F _deduper deduper
 const ZSH_COMPLETION: &str = r#"#compdef deduper
 _deduper() {
   local -a cmds
-  cmds=(scan apply undo history empty-old tidy restore cache scheduled-check completions help)
+  cmds=(scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help)
   _arguments -C \
     '1:command:($cmds)' \
     '--ref[protected folder]:folder:_files -/' \
@@ -384,7 +393,7 @@ _deduper "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c deduper -f
-complete -c deduper -n __fish_use_subcommand -a "scan apply undo history empty-old tidy restore cache scheduled-check completions help"
+complete -c deduper -n __fish_use_subcommand -a "scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help"
 complete -c deduper -l ref -r -a "(__fish_complete_directories)" -d "Protected folder"
 complete -c deduper -l mode -x -a "exact photos music videos docs names all" -d "Scan modes"
 complete -c deduper -l min-size -x -d "Ignore smaller files"
@@ -510,7 +519,7 @@ fn act(r: &ScanResult, a: &Args, action: Action) -> Result<i32, String> {
     }
     if !a.execute {
         println!("\nDRY RUN: {} (add --execute to run)", plan.summary());
-        if plan.dest_roots.len() > 1 {
+        if plan.dest_roots.len() > 1 || deduper_core::cloud::is_cloud_plan(&plan) {
             println!("Duplicates stay on their own drive: {}", plan.dest_roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
         }
         for op in plan.ops.iter().take(50) {
@@ -715,6 +724,31 @@ fn run() -> Result<i32, String> {
             }
             Ok(if rep.skipped.is_empty() && rep.failed.is_empty() { 0 } else { 3 })
         }
+        "cloud" => match a.paths.first().map(|s| s.as_str()).unwrap_or("list") {
+            "list" => {
+                let rs = deduper_core::cloud::remotes()?;
+                if rs.is_empty() {
+                    println!("No cloud drives yet. Connect one with: deduper cloud connect gdrive drive");
+                }
+                for r in rs {
+                    println!("{}:\t{}", r.name, r.label());
+                }
+                Ok(0)
+            }
+            "connect" => {
+                let (Some(name), Some(kind)) = (a.paths.get(1), a.paths.get(2)) else {
+                    return Err("usage: deduper cloud connect <NAME> <TYPE>  (TYPE: drive, onedrive, dropbox, box, pcloud, mega)".into());
+                };
+                if !deduper_core::cloud::supports(kind) {
+                    return Err(format!("This rclone has no \"{}\" backend. Install rclone from rclone.org for it.", kind));
+                }
+                println!("A browser window opens to sign in. Come back here when it says Success.");
+                deduper_core::cloud::connect(name, kind)?;
+                println!("Connected. Scan it with: deduper scan {}:", name);
+                Ok(0)
+            }
+            o => Err(format!("unknown cloud command {} (list or connect)", o)),
+        },
         "restore" => restore(a.paths.first().ok_or("restore needs a batch folder (the one holding MANIFEST.jsonl)")?, a.execute),
         "cache" => {
             let path = deduper_core::paths::cache_db().ok_or("no cache dir")?;

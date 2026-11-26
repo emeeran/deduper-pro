@@ -156,6 +156,9 @@ def text_of(regex):
 
 # ------------------------------------------------------------------ scenario
 
+class SkipToCloud(Exception):
+    pass
+
 def main():
     before = snapshot(LIB)
     env = dict(os.environ, HOME=HOME, XDG_DATA_HOME=f"{HOME}/.local/share", XDG_CACHE_HOME=f"{HOME}/.cache",
@@ -169,6 +172,8 @@ def main():
             shot("failure")
             raise AssertionError(desc)
     try:
+        if os.environ.get("E2E_ONLY") == "cloud":
+            raise SkipToCloud()
         app_root()
         wait_for("push button", "Start Scan")
         log("step 1: setup page")
@@ -404,6 +409,71 @@ def main():
         click(wait_for("push button", "Get Started"))
         time.sleep(1)
         check("Get Started closes the tour and saves settings", not find_all("label", "Welcome to Deduper") and os.path.exists(f"{home2}/.config/deduper/settings.json"))
+
+    except SkipToCloud:
+        pass
+    except Exception:
+        traceback.print_exc()
+        shot("exception")
+        checks.append(("scenario completed", False))
+        proc.terminate()
+        passed = sum(1 for _, ok in checks if ok)
+        log(f"\n{passed}/{len(checks)} GUI end-to-end checks passed")
+        sys.exit(1)
+    try:
+        log("step 14: cloud drive (an rclone remote; a local-type one stands in for Google Drive)")
+        proc.terminate(); proc.wait(10)
+        if shutil.which("rclone"):
+            cl = f"{HOME}-cloud"
+            os.makedirs(f"{cl}/Photos", exist_ok=True)
+            os.makedirs(f"{cl}/Backup/old", exist_ok=True)
+            photo = bytes((i * 31 + 7) % 256 for i in range(48_000))
+            for p in ("Photos/beach.jpg", "Backup/beach (1).jpg", "Backup/old/beach.jpg"):
+                open(f"{cl}/{p}", "wb").write(photo)
+            open(f"{cl}/Backup/notes.txt", "wb").write(b"unique " * 400)
+            conf = f"{HOME}-rclone.conf"
+            open(conf, "w").write("[testcloud]\ntype = local\n")
+            cloud_before = snapshot(cl)
+            env5 = {k: v for k, v in env.items() if not k.startswith("DEDUPER_AUTOSCAN")}
+            env5.update(RCLONE_CONFIG=conf, DEDUPER_NO_TOUR="1")
+            proc = subprocess.Popen([BIN], env=env5, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+            app_root()
+            click(wait_for("push button", regex=r"^Add Cloud Drive"))
+            check("cloud dialog lists the rclone drives", wait_for("label", "testcloud (local)", timeout=15))
+            check("cloud dialog offers Google Drive sign-in", find_all("label", "Connect a drive"))
+            shot("cloud-dialog")
+            # The folder entry has focus when the dialog opens.
+            time.sleep(0.5)
+            subprocess.run(["xdotool", "type", "--delay", "5", cl], check=True)
+            time.sleep(0.3)
+            click(wait_for("push button", "testcloud (local)"))
+            check("the drive folder is in the scan list", wait_for("list item", f"testcloud:{cl}", timeout=10))
+            click(wait_for("push button", "Start Scan"))
+            if os.environ.get("E2E_ONLY") != "cloud" or find_all("list item", LIB):
+                check("mixed list asks which kind to scan", wait_for("label", "Scan cloud drives or this computer?", timeout=10))
+                click(wait_for("push button", "Cloud Drives"))
+            hero = text_of(r"can be freed$")
+            check(f"cloud results show the reclaimable space ({hero})", re.match(r"^96\.0 KB can be freed$", hero))
+            check("results say nothing was downloaded", wait_for("label", regex=r"Nothing was downloaded", timeout=10))
+            dd = wait_for("toggle button", "Move to dupes-found folder")
+            check("only the on-drive move is offered", not sensitive(dd) or not sensitive(dd.parent))
+            shot("cloud-results")
+            click(wait_for("push button", "Fix Duplicates"))
+            check("confirmation says the move happens on the server",
+                  wait_for("label", regex=r"^Move 2 files", timeout=10) and find_all("label", regex=r"moved on the server"))
+            click(wait_for("push button", "Move"))
+            wait_for("label", regex=r"^Moved 2 files", timeout=30)
+            found = [os.path.relpath(os.path.join(d, f), cl) for d, _, fs in os.walk(f"{cl}/dupes-found") for f in fs]
+            check(f"two copies moved into dupes-found on the drive ({len(found)} files)",
+                  sum(1 for f in found if f.endswith(".jpg")) == 2 and os.path.exists(f"{cl}/Photos/beach.jpg"))
+            click(wait_for("push button", "Undo"))
+            wait_for("label", regex=r"^Restored 2 files$", timeout=30)
+            check("undo puts the cloud files back byte for byte", snapshot(cl) == cloud_before)
+            click(wait_for("label", "History"))
+            check("history lists the cloud batch", wait_for("label", regex=r"^Moved on the cloud drive 2 files", timeout=10))
+            shot("cloud-history")
+        else:
+            log("  (rclone not installed: cloud step skipped)")
     except Exception:
         traceback.print_exc()
         shot("exception")

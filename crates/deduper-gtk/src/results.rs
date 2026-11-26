@@ -714,7 +714,27 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     {
         let app2 = app.clone();
         let ui2 = ui.clone();
+        let (action_dd2, dest_btn2, update_dest2) = (action_dd.clone(), dest_btn.clone(), update_dest.clone());
         let _ = app.hooks.results_ready.set(Box::new(move || {
+            // Cloud results: only moves within the drive, to dupes-found next to the files.
+            let is_cloud = app2.state.borrow().result.as_ref().is_some_and(|r| deduper_core::cloud::is_cloud_result(r));
+            if is_cloud {
+                action_dd2.set_selected(0);
+            }
+            action_dd2.set_sensitive(!is_cloud);
+            update_dest2();
+            if is_cloud {
+                dest_btn2.set_child(Some(&adw::ButtonContent::builder().icon_name("folder-remote-symbolic").label("dupes-found on the drive").build()));
+                dest_btn2
+                    .set_tooltip_text(Some("Duplicates move to a dupes-found folder inside each scanned cloud folder, on the server. Nothing is downloaded."));
+            }
+            dest_btn2.set_sensitive(!is_cloud);
+            if is_cloud {
+                let errs = app2.state.borrow().result.as_ref().map(|r| r.errors.clone()).unwrap_or_default();
+                for (p, e) in errs.iter().take(3) {
+                    app2.toast(&format!("{}: {}", p.display(), e));
+                }
+            }
             ui2.updating.set(true);
             let inc = app2.state.borrow().include_similar;
             ui2.similar_check.set_active(inc);
@@ -1257,11 +1277,21 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         "Keep This One"
     });
 
+    let is_cloud = deduper_core::cloud::is_cloud_path(&file.path);
+    if is_cloud {
+        p.open_btn.set_sensitive(false);
+        p.reveal_btn.set_sensitive(false);
+        p.compare_btn.set_sensitive(false);
+    }
     if !same {
         while let Some(c) = p.media.first_child() {
             p.media.remove(&c);
         }
+        if is_cloud {
+            clear_media(&p.media, "folder-remote-symbolic");
+        }
         match file.category {
+            _ if is_cloud => {}
             Category::Photo => {
                 let pic = gtk::Picture::new();
                 pic.set_content_fit(gtk::ContentFit::Contain);
@@ -1703,7 +1733,15 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         app.toast("Nothing to do: select the copies you want removed.");
         return;
     }
+    let cloud_plan = deduper_core::cloud::is_cloud_plan(&plan);
     let (where_, undo_note) = match &plan.action {
+        Action::MoveTo(_) if cloud_plan => (
+            format!(
+                "They will be moved on the server to {}, keeping their folder layout. Nothing is downloaded.",
+                plan.dest_roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+            ),
+            "You can undo this from History.",
+        ),
         Action::MoveTo(d) if plan.dest_roots.len() > 1 => (
             format!(
                 "Each file is moved to a dupes-found folder on its own drive ({}), so nothing is copied between drives. Original folder layout is kept.",
@@ -1749,7 +1787,7 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
     }
     // Free space on each affected drive, and what this action does to it.
     let mut drives: Vec<(u64, PathBuf, u64)> = Vec::new();
-    for op in &plan.ops {
+    for op in plan.ops.iter().filter(|_| !cloud_plan) {
         let dev = deduper_core::paths::device_of(&op.src).unwrap_or(0);
         match drives.iter_mut().find(|d| d.0 == dev) {
             Some(d) => d.2 += op.size,
@@ -2082,6 +2120,7 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                     "hardlink" => "Replaced with hardlinks",
                     "symlink" => "Replaced with symlinks",
                     "reflink" => "Replaced with copy-on-write clones",
+                    "cloud-move" => "Moved on the cloud drive",
                     x => x,
                 };
                 let title = format!("{} {} files · {}", verb, b.ops_done, fmt_size(b.bytes as u64));
@@ -2093,11 +2132,12 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                 let row = adw::ActionRow::builder().title(title).subtitle(glib::markup_escape_text(&subtitle).as_str()).build();
                 row.add_prefix(&gtk::Image::from_icon_name(match b.action.as_str() {
                     "move" => "folder-symbolic",
+                    "cloud-move" => "folder-remote-symbolic",
                     "trash" => "user-trash-symbolic",
                     "delete" => "edit-delete-symbolic",
                     _ => "insert-link-symbolic",
                 }));
-                if let Some(d) = b.dest.clone() {
+                if let Some(d) = b.dest.clone().filter(|d| !deduper_core::cloud::is_cloud_path(std::path::Path::new(d))) {
                     let open_b = gtk::Button::from_icon_name("folder-open-symbolic");
                     open_b.add_css_class("flat");
                     open_b.set_valign(gtk::Align::Center);

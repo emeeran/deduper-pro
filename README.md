@@ -24,6 +24,19 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.2: cloud drives
+
+Google Drive, OneDrive, Dropbox, Box, pCloud, MEGA and the 40-odd other services [rclone](https://rclone.org) speaks.
+
+- **Add Cloud Drive…** on the first step lists the drives set up in rclone, and connects new ones: choose the provider, and your browser opens its sign-in page (rclone keeps the token on this computer; Deduper never sees a password). MEGA signs in with email and password, so it is set up with `rclone config` in a terminal.
+- **Nothing is downloaded.** Every file is listed with the checksum the provider already stores (MD5 or SHA-1/SHA-256 on Google Drive, QuickXorHash on OneDrive, Dropbox's content hash, SHA-1 on Box), and files with the same size and checksum are exact duplicates.
+- **Clean-up stays on the drive**: duplicates move server-side into `dupes-found/<date>/` inside the scanned folder, keeping their layout, with a `MANIFEST.jsonl`. Each file and its keeper are listed again first; anything that changed is skipped. Undo from the toast or History. Emptying a batch deletes a copy only while its keeper is intact (providers with a trash keep it there for a while).
+- Protected folders work as usual (`--ref gdrive:Library`). Cloud scans find exact copies only (similar photos and music need the files locally), are scanned separately from folders on this computer, and skip Google Docs/Sheets/Slides, which have no checksum.
+- CLI: `deduper cloud list`, `deduper cloud connect gdrive drive`, and any `remote:folder` as a scan path: `deduper scan gdrive:Photos --ref gdrive:Library --action move --execute`.
+- Needs `rclone` (a recommended dependency of the package). Ubuntu's and Debian's rclone build leaves out MEGA; install rclone from rclone.org for it.
+
+Folders synced to the computer (Google Drive for desktop, OneDrive via `onedrive`/`abraunegg`, Dropbox, Nextcloud) and FUSE mounts (`rclone mount`, GNOME Online Accounts) can also be scanned as ordinary folders, with every detector; online-only placeholders are skipped rather than downloaded.
+
 ## New in 0.2.1
 
 - **More formats**: HEIC/HEIF/AVIF photos (via libheif), camera RAW files (embedded preview; a RAW and the JPEG saved beside it count as one shot and are never split by auto select), MOBI/AZW3 ebooks matched against EPUB/PDF, CBZ comics compared page by page, songs with the same MusicBrainz recording id, and a **similar names** detector ("Report (1).pdf", "report_final.pdf") shown for review only.
@@ -87,7 +100,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.1_amd64.deb
+sudo apt install ./deduper_0.2.2_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
@@ -123,8 +136,8 @@ make test   # unit + integration tests of the core (safety invariants)
 make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
 ```
 
-- `tests/e2e/cli_e2e.py` (29 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, and clones on file systems without support.
-- `tests/e2e/gui_e2e.py` (42+ checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty). Screenshots of each step land in `$E2E_SHOTS`.
+- `tests/e2e/cli_e2e.py` (30 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, clones on file systems without support, and a cloud drive (a local-type rclone remote standing in for Google Drive): same groups as a local scan, only on-drive moves allowed, protected folders untouched, undo restores the drive.
+- `tests/e2e/gui_e2e.py` (68 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty), Tidy up, Preferences, duplicate folders, the welcome tour, and a cloud drive end to end (Add Cloud Drive, scan, on-drive move, undo, History). Screenshots of each step land in `$E2E_SHOTS`.
   Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
 
 ## CLI
@@ -170,7 +183,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how a scan flows through the code and
 
 ## Privacy
 
-Deduper works entirely offline. It never sends your files, their names, fingerprints or anything else anywhere, has no telemetry and no update checks. Everything it stores (settings, the fingerprint cache, the action journal) stays in your home folder.
+Deduper works entirely offline. It never sends your files, their names, fingerprints or anything else anywhere, has no telemetry and no update checks. Everything it stores (settings, the fingerprint cache, the action journal) stays in your home folder. The one exception is a cloud drive you add yourself: then rclone lists that drive's files (names, sizes, checksums) from your provider, and moves duplicates within it when you confirm.
 
 ## Not yet done
 

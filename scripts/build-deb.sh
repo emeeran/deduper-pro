@@ -42,7 +42,7 @@ Architecture: $ARCH
 Maintainer: $MAINT
 Installed-Size: $SIZE
 Depends: $SHLIBS, libchromaprint-tools, ffmpeg, poppler-utils, librsvg2-common, libheif-examples, libnotify-bin
-Recommends: libheif-plugin-libde265, libheif-plugin-aomdec | libheif-plugin-dav1d
+Recommends: libheif-plugin-libde265, libheif-plugin-aomdec | libheif-plugin-dav1d, rclone
 Suggests: python3-nautilus
 Section: utils
 Priority: optional

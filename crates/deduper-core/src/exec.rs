@@ -112,12 +112,14 @@ impl Journal {
         let cutoff = now() - days * 86400;
         let mut out = Vec::new();
         for b in self.batches(10_000) {
-            if b.action != "move" || b.created > cutoff || !matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone") {
+            let cloud = b.action == crate::cloud::ACTION_KEY;
+            if (b.action != "move" && !cloud) || b.created > cutoff || !matches!(b.state.as_str(), "done" | "partial" | "interrupted" | "partially undone") {
                 continue;
             }
             let (mut files, mut bytes) = (0usize, 0u64);
             for (dst, size) in self.done_dsts(b.id) {
-                if Path::new(&dst).is_file() {
+                // Cloud files are not listed again here (that is a network call per file).
+                if cloud || Path::new(&dst).is_file() {
                     files += 1;
                     bytes += size;
                 }
@@ -140,6 +142,9 @@ impl Journal {
     pub fn empty_batch(&mut self, batch: i64) -> anyhow::Result<(usize, u64, Vec<(PathBuf, String)>)> {
         let (action, dest): (String, Option<String>) =
             self.conn.query_row("SELECT action, dest FROM batch WHERE id=?1", params![batch], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if action == crate::cloud::ACTION_KEY {
+            return crate::cloud::empty_batch(self, batch);
+        }
         anyhow::ensure!(action == "move", "only moved files can be emptied");
         let roots: Vec<PathBuf> = dest.unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
         let ops: Vec<(i64, String, String, u64, bool)> = {
@@ -323,6 +328,9 @@ fn unchanged(op: &PlanOp) -> Result<(), String> {
 }
 
 pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress: &dyn Fn(usize, usize)) -> anyhow::Result<ExecReport> {
+    if crate::cloud::is_cloud_plan(plan) {
+        return crate::cloud::execute(plan, journal, cancel, progress);
+    }
     let dest = match &plan.action {
         Action::MoveTo(d) if plan.dest_roots.is_empty() => Some(d.join(&plan.batch).to_string_lossy().into_owned()),
         Action::MoveTo(_) => Some(plan.dest_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n")),
@@ -518,6 +526,9 @@ fn remove_empty_batch_folder(root: &Path) {
 
 pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> {
     let action: String = journal.conn.query_row("SELECT action FROM batch WHERE id=?1", params![batch_id], |r| r.get(0))?;
+    if action == crate::cloud::ACTION_KEY {
+        return crate::cloud::undo(journal, batch_id);
+    }
     let ops: Vec<(i64, String, Option<String>, String, i64, u32)> = {
         let mut st = journal.conn.prepare("SELECT seq, src, dst, keeper, mtime, mode FROM op WHERE batch=?1 AND state='done' ORDER BY seq DESC")?;
         let rows = st.query_map(params![batch_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;

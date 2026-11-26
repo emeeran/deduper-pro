@@ -2,6 +2,7 @@
 //!
 //! Layout: scan-mode sidebar on the left; on the right a three-step flow
 //! (choose folders -> scan -> review and fix), plus a history page for undo.
+mod cloud;
 mod i18n;
 mod prefs;
 mod results;

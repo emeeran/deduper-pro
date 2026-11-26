@@ -28,6 +28,10 @@ pub fn heif_convert() -> Option<&'static PathBuf> {
     static P: OnceLock<Option<PathBuf>> = OnceLock::new();
     P.get_or_init(|| which("heif-dec").or_else(|| which("heif-convert"))).as_ref()
 }
+pub fn rclone() -> Option<&'static PathBuf> {
+    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+    P.get_or_init(|| std::env::var_os("DEDUPER_RCLONE").map(PathBuf::from).or_else(|| which("rclone"))).as_ref()
+}
 pub fn notify_send() -> Option<&'static PathBuf> {
     static P: OnceLock<Option<PathBuf>> = OnceLock::new();
     P.get_or_init(|| which("notify-send")).as_ref()

@@ -161,6 +161,9 @@ pub struct FileEntry {
     /// Media facts gathered by analyzers (for display and keeper rules).
     #[serde(default)]
     pub media: MediaInfo,
+    /// For files on a cloud drive: the provider's checksums as "type:hex" (md5, sha1, quickxor…).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_hashes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
