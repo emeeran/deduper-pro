@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/dev/deduper/Deduper/icons">
+    <file alias="scalable/apps/dev.deduper.Deduper.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/dev.deduper.Deduper.svg</file>
+    <file alias="scalable/apps/dev.deduper.Deduper-symbolic.svg" preprocess="xml-stripblanks">hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg</file>
+  </gresource>
+</gresources>

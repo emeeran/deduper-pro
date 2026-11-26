@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="data/logo-dark.svg">
+  <img alt="Deduper" src="data/logo.svg" width="360">
+</picture>
+
 # Deduper
 
 A small, careful duplicate finder for Linux. It finds exact copies of any file plus look-alike photos, songs, videos, documents and ebooks, then moves the extras to a `dupes-found` folder, the Trash, or deletes them. Every move can be undone.
@@ -104,7 +109,7 @@ scripts/              fixture generator and screenshot helpers
 - HEIC/AVIF and RAW photo decoding (they are found by exact match only).
 - MOBI/AZW3 text extraction (exact match only).
 - `io_uring` reads, physical-offset ordering on HDDs, reflink replacement.
-- Flatpak packaging and a proper app icon.
+- Flatpak packaging.
 - Saved scan profiles.
 
 ## Licence

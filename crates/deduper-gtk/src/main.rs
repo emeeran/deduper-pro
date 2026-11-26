@@ -36,6 +36,8 @@ columnview > listview > row > cell { padding-top: 5px; padding-bottom: 5px; }
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.connect_startup(|_| {
+        register_icons();
+        gtk::Window::set_default_icon_name(APP_ID);
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -44,6 +46,20 @@ fn main() -> glib::ExitCode {
     });
     app.connect_activate(build_window);
     app.run()
+}
+
+/// Load the bundled icon resource (built by build.rs) and add it to the icon theme.
+fn register_icons() {
+    static ICONS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icons.gresource"));
+    if ICONS.is_empty() {
+        return;
+    }
+    if let Ok(res) = gio::Resource::from_data(&glib::Bytes::from_static(ICONS)) {
+        gio::resources_register(&res);
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::IconTheme::for_display(&display).add_resource_path("/dev/deduper/Deduper/icons");
+        }
+    }
 }
 
 fn sidebar_row(icon: &str, title: &str, desc: &str) -> gtk::ListBoxRow {
@@ -140,7 +156,7 @@ fn build_window(app: &adw::Application) {
         about.connect_clicked(move |_| {
             let d = adw::AboutDialog::builder()
                 .application_name("Deduper")
-                .application_icon("edit-copy")
+                .application_icon(APP_ID)
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments("A small, careful duplicate finder for documents, ebooks, photos, videos and music. Nothing is removed without a dry run, and every move can be undone.")
                 .license_type(gtk::License::MitX11)
