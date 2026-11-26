@@ -491,6 +491,31 @@ impl Journal {
     }
 }
 
+/// Remove a batch folder that holds nothing but folders and its MANIFEST.jsonl. Any other file
+/// left inside keeps the folder (and that file) in place.
+fn remove_empty_batch_folder(root: &Path) {
+    fn prune(d: &Path) -> bool {
+        let Ok(rd) = fs::read_dir(d) else { return false };
+        let mut empty = true;
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => empty &= prune(&p),
+                _ => empty = false,
+            }
+        }
+        empty && fs::remove_dir(d).is_ok()
+    }
+    let m = root.join("MANIFEST.jsonl");
+    let backup = fs::read(&m).ok();
+    let _ = fs::remove_file(&m);
+    if !prune(root) {
+        if let Some(b) = backup {
+            let _ = fs::write(&m, b);
+        }
+    }
+}
+
 pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> {
     let action: String = journal.conn.query_row("SELECT action FROM batch WHERE id=?1", params![batch_id], |r| r.get(0))?;
     let ops: Vec<(i64, String, Option<String>, String, i64, u32)> = {
@@ -567,5 +592,12 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
     }
     let state = if rep.skipped.is_empty() { "undone" } else { "partially undone" };
     journal.conn.execute("UPDATE batch SET state=?2 WHERE id=?1", params![batch_id, state])?;
+    // A fully undone move leaves only empty folders and the manifest behind: tidy them away.
+    if action == "move" && rep.skipped.is_empty() {
+        let dest: Option<String> = journal.conn.query_row("SELECT dest FROM batch WHERE id=?1", params![batch_id], |r| r.get(0)).ok().flatten();
+        for root in dest.unwrap_or_default().lines().filter(|l| !l.is_empty()) {
+            remove_empty_batch_folder(Path::new(root));
+        }
+    }
     Ok(rep)
 }

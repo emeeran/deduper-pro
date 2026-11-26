@@ -165,12 +165,14 @@ const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <child><object class="GtkShortcutsShortcut"><property name="title">Auto select (recommended)</property><property name="accelerator">&lt;Ctrl&gt;a</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Select none</property><property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;a</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Fix duplicates</property><property name="accelerator">Delete</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Next / previous group</property><property name="accelerator">j k</property></object></child>
           </object>
         </child>
         <child>
           <object class="GtkShortcutsGroup">
             <property name="title">General</property>
             <child><object class="GtkShortcutsShortcut"><property name="title">Keyboard shortcuts</property><property name="accelerator">&lt;Ctrl&gt;question</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Preferences</property><property name="accelerator">&lt;Ctrl&gt;comma</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Quit</property><property name="accelerator">&lt;Ctrl&gt;q</property></object></child>
           </object>
         </child>
@@ -224,6 +226,7 @@ fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a:
         ("win.start-scan", &["<Ctrl>Return"]),
         ("win.history", &["<Ctrl>h"]),
         ("win.quit", &["<Ctrl>q"]),
+        ("win.preferences", &["<Ctrl>comma"]),
         ("win.show-help-overlay", &["<Ctrl>question"]),
         ("win.compare", &["<Ctrl>e"]),
         ("win.find", &["<Ctrl>f"]),

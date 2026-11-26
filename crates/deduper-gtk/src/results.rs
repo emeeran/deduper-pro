@@ -1919,20 +1919,28 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                 let toast = adw::Toast::new(&msg);
                 toast.set_timeout(if staged_delete { 15 } else { 30 });
                 if staged_delete {
-                    // Closing the toast any way but Undo makes the delete final.
+                    // The delete becomes final after 15 seconds (our own timer: toast timeouts pause
+                    // while the window is in the background) or when the toast is closed, unless
+                    // Undo was pressed.
                     let batch = rep.batch_id;
-                    let undone = Rc::new(std::cell::Cell::new(false));
-                    let (app2, ui2, u2) = (app.clone(), ui.clone(), undone.clone());
+                    let settled = Rc::new(std::cell::Cell::new(false));
+                    let (app2, ui2, s2) = (app.clone(), ui.clone(), settled.clone());
+                    toast.set_timeout(0);
                     toast.set_button_label(Some("Undo"));
                     toast.connect_button_clicked(move |_| {
-                        u2.set(true);
-                        undo_batch(&app2, &ui2, batch);
+                        if !s2.replace(true) {
+                            undo_batch(&app2, &ui2, batch);
+                        }
                     });
-                    let app3 = app.clone();
+                    let (app3, s3) = (app.clone(), settled.clone());
                     toast.connect_dismissed(move |_| {
-                        if !undone.get() {
+                        if !s3.replace(true) {
                             finish_staged(&app3, batch);
                         }
+                    });
+                    let t2 = toast.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(15), move || {
+                        t2.dismiss();
                     });
                 } else if plan.action != Action::Delete && rep.done > 0 {
                     toast.set_button_label(Some("Undo"));

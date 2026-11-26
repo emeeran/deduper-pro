@@ -7,7 +7,7 @@ with real pointer events (xdotool). Results are checked both on screen and on di
 Run via tests/e2e/run_gui.sh (needs Xvfb, D-Bus, at-spi2-core, python3-pyatspi, xdotool).
 Env: DEDUPER_GTK (binary), E2E_LIB (fixture library copy), E2E_HOME, E2E_SHOTS (screenshot dir).
 """
-import hashlib, json, os, re, subprocess, sys, time, traceback
+import hashlib, json, os, re, shutil, subprocess, sys, time, traceback
 import pyatspi
 
 BIN = os.environ["DEDUPER_GTK"]
@@ -215,6 +215,15 @@ def main():
         subprocess.run(["xdotool", "key", "Escape"])
         time.sleep(0.5)
 
+        log("step 3b: thumbnail view")
+        click(wait_for("toggle button", "Thumbnail view"))
+        time.sleep(1.5)
+        check("thumbnail view shows the files as a grid", wait_for(name="Duplicate files as thumbnails", timeout=5)
+              and find_all("check box", f"Select {LIB}/Downloads/IMG_0002.jpg"))
+        shot("grid")
+        click(wait_for("toggle button", "List view"))
+        time.sleep(0.8)
+
         log("step 4: preview")
         click(wait_for("label", "IMG_0001_small.jpg"))
         check("preview shows file details", wait_for("label", regex=r"^Similar · \d+% \(photo\)$", timeout=5))
@@ -288,6 +297,28 @@ def main():
         click(wait_for("push button", "OK"))
         check("refusal changed nothing", snapshot(LIB) == before)
 
+        log("step 8b: permanent delete has a 15-second undo")
+        target = f"{LIB}/Downloads/IMG_0002.jpg"
+        def delete_one():
+            click(wait_for("push button", "Select None"))
+            click(wait_for("check box", f"Select {target}"))
+            click(wait_for("push button", "Fix Duplicates"))
+            wait_for("label", regex=r"^Permanently delete 1 files", timeout=10)
+            check("confirm dialog shows free space on the drive", find_all("label", regex=r"free now"))
+            click(wait_for("push button", "Permanently delete"))
+            return wait_for("label", regex=r"^Deleted 1 files", timeout=20)
+        delete_one()
+        check("file is gone during the undo window", not os.path.exists(target))
+        click(wait_for("push button", "Undo"))
+        wait_for("label", regex=r"^Restored 1 files$", timeout=20)
+        check("Undo within 15 seconds brings it back", os.path.exists(target) and snapshot(LIB) == before)
+        delete_one()
+        time.sleep(18)
+        check("after the undo window the staged file is deleted for good",
+              not os.path.exists(target) and not any(f for _, _, f in os.walk(f"{HOME}/.local/share/deduper/pending-delete")))
+        click(wait_for("label", "History"))
+        check("history records the permanent delete", wait_for("label", regex=r"^Deleted permanently 1 files", timeout=10))
+
         log("step 9: startup prompt to empty old duplicates")
         proc.terminate(); proc.wait(10)
         cli = os.path.join(os.path.dirname(BIN), "deduper")
@@ -323,6 +354,56 @@ def main():
         check(f"toast confirms emptying ({toast.name})", toast)
         check("moved duplicates are deleted", not any(os.path.exists(m["moved_to"]) for m in man))
         check("every kept copy is still in the library", all(os.path.exists(m["keeper"]) for m in man))
+
+        log("step 10: tidy up")
+        os.makedirs(f"{LIB}/EmptyDir/Inner")
+        click(wait_for("label", "Tidy up"))
+        click(wait_for("push button", "Find"))
+        check("tidy lists the empty folder", wait_for("label", f"{LIB}/EmptyDir", timeout=20))
+        shot("tidy")
+        click(wait_for("push button", regex=r"^Move \d+ to Trash$"))
+        wait_for("label", regex=r"^Moved \d+ items to the Trash", timeout=20)
+        check("empty folder moved to the Trash", not os.path.exists(f"{LIB}/EmptyDir"))
+        click(wait_for("push button", "Undo"))
+        wait_for("label", regex=r"^Restored \d+ items", timeout=20)
+        check("Undo puts the empty folder back", os.path.isdir(f"{LIB}/EmptyDir/Inner"))
+
+        log("step 11: preferences")
+        subprocess.run(["xdotool", "key", "ctrl+comma"])
+        check("Preferences open on the keeper rules", wait_for("label", "Which copy to keep", timeout=10) and find_all("label", "Highest quality"))
+        shot("preferences")
+        subprocess.run(["xdotool", "key", "Escape"])
+        time.sleep(0.8)
+
+        log("step 12: duplicate folders")
+        proc.terminate(); proc.wait(10)
+        shutil.copytree(f"{LIB}/Docs", f"{LIB}/Docs Backup", symlinks=True)
+        env3 = dict(env2, DEDUPER_AUTOSCAN=f"{LIB}:{LIB}/Protected", DEDUPER_AUTOSCAN_START="1", DEDUPER_MODE="0")
+        proc = subprocess.Popen([BIN], env=env3, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+        app_root()
+        banner = wait_for("label", regex=r"duplicate folders? found", timeout=60)
+        check(f"banner reports duplicate folders ({banner.name})", banner)
+        click(wait_for("push button", "Review Folders"))
+        check("review dialog lists both folders", wait_for("label", f"{LIB}/Docs Backup", timeout=10) and find_all("label", f"{LIB}/Docs"))
+        shot("folders")
+        subprocess.run(["xdotool", "key", "Escape"])
+
+        log("step 13: welcome tour on first launch")
+        proc.terminate(); proc.wait(10)
+        home2 = f"{HOME}-fresh"
+        os.makedirs(home2, exist_ok=True)
+        env4 = {k: v for k, v in env2.items() if not k.startswith("DEDUPER_AUTOSCAN")}
+        env4.update(HOME=home2, XDG_CONFIG_HOME=f"{home2}/.config", XDG_DATA_HOME=f"{home2}/.local/share", XDG_CACHE_HOME=f"{home2}/.cache")
+        proc = subprocess.Popen([BIN], env=env4, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+        app_root()
+        check("first launch shows the welcome tour", wait_for("label", "Welcome to Deduper", timeout=15))
+        shot("tour")
+        for _ in range(3):
+            click(wait_for("push button", "Next"))
+            time.sleep(0.6)
+        click(wait_for("push button", "Get Started"))
+        time.sleep(1)
+        check("Get Started closes the tour and saves settings", not find_all("label", "Welcome to Deduper") and os.path.exists(f"{home2}/.config/deduper/settings.json"))
     except Exception:
         traceback.print_exc()
         shot("exception")
