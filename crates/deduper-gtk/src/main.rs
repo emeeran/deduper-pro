@@ -166,6 +166,9 @@ const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <child><object class="GtkShortcutsShortcut"><property name="title">Auto select (recommended)</property><property name="accelerator">&lt;Ctrl&gt;a</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Select none</property><property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;a</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Fix duplicates</property><property name="accelerator">Delete</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Group menu (exclude from selection, compare)</property><property name="accelerator">Menu</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Save results for later</property><property name="accelerator">&lt;Ctrl&gt;s</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Open saved results</property><property name="accelerator">&lt;Ctrl&gt;o</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Next / previous group</property><property name="accelerator">j k</property></object></child>
           </object>
         </child>
@@ -173,6 +176,7 @@ const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
           <object class="GtkShortcutsGroup">
             <property name="title">General</property>
             <child><object class="GtkShortcutsShortcut"><property name="title">Keyboard shortcuts</property><property name="accelerator">&lt;Ctrl&gt;question</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">Show or hide the sidebar</property><property name="accelerator">F9</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Preferences</property><property name="accelerator">&lt;Ctrl&gt;comma</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Quit</property><property name="accelerator">&lt;Ctrl&gt;q</property></object></child>
           </object>
@@ -234,6 +238,9 @@ fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a:
         ("win.auto-select", &["<Ctrl>a"]),
         ("win.select-none", &["<Ctrl><Shift>a"]),
         ("win.fix", &["Delete"]),
+        ("win.toggle-sidebar", &["F9"]),
+        ("win.save-results", &["<Ctrl>s"]),
+        ("win.open-saved", &["<Ctrl>o"]),
     ] {
         app.set_accels_for_action(action, keys);
     }
@@ -328,15 +335,35 @@ fn build_window(app: &adw::Application) -> Rc<App> {
         let a = app_state.clone();
         new_scan.connect_clicked(move |_| a.go_setup());
     }
-    header.pack_start(&new_scan);
     let side_toggle = gtk::ToggleButton::new();
     side_toggle.set_icon_name("sidebar-show-symbolic");
-    side_toggle.set_tooltip_text(Some("Show scan types"));
-    side_toggle.update_property(&[gtk::accessible::Property::Label("Show scan types")]);
-    side_toggle.set_visible(false);
+    side_toggle.set_tooltip_text(Some("Show or hide the sidebar (F9)"));
+    side_toggle.update_property(&[gtk::accessible::Property::Label("Sidebar")]);
+    split.set_show_sidebar(!app_state.state.borrow().sidebar_hidden);
     split.bind_property("show-sidebar", &side_toggle, "active").bidirectional().sync_create().build();
+    {
+        // Remember the choice made in a wide window; narrow windows hide the sidebar on their own.
+        let a = app_state.clone();
+        split.connect_show_sidebar_notify(move |sp| {
+            if !sp.is_collapsed() && a.state.borrow().sidebar_hidden == sp.shows_sidebar() {
+                a.state.borrow_mut().sidebar_hidden = !sp.shows_sidebar();
+                a.save_settings();
+            }
+        });
+    }
+    {
+        let sp = split.clone();
+        let act = gio::SimpleAction::new("toggle-sidebar", None);
+        act.connect_activate(move |_, _| sp.set_show_sidebar(!sp.shows_sidebar()));
+        window.add_action(&act);
+    }
     header.pack_start(&side_toggle);
+    header.pack_start(&new_scan);
     let menu = gio::Menu::new();
+    let file_section = gio::Menu::new();
+    file_section.append(Some(&i18n::tr("Open Saved Results…")), Some("win.open-saved"));
+    file_section.append(Some(&i18n::tr("Save Results for Later")), Some("win.save-results"));
+    menu.append_section(None, &file_section);
     menu.append(Some(&i18n::tr("Preferences")), Some("win.preferences"));
     menu.append(Some(&i18n::tr("Welcome Tour")), Some("win.tour"));
     menu.append(Some(&i18n::tr("Keyboard Shortcuts")), Some("win.show-help-overlay"));
@@ -357,6 +384,20 @@ fn build_window(app: &adw::Application) -> Rc<App> {
                 .license_type(gtk::License::MitX11)
                 .build();
             d.present(Some(&w));
+        });
+        window.add_action(&act);
+    }
+    {
+        let a = app_state.clone();
+        let act = gio::SimpleAction::new("open-saved", None);
+        act.connect_activate(move |_, _| results::open_saved_dialog(&a));
+        window.add_action(&act);
+        let a = app_state.clone();
+        let act = gio::SimpleAction::new("save-results", None);
+        act.connect_activate(move |_, _| {
+            if a.stack.visible_child_name().as_deref() == Some("results") {
+                results::save_for_later(&a);
+            }
         });
         window.add_action(&act);
     }
@@ -388,12 +429,15 @@ fn build_window(app: &adw::Application) -> Rc<App> {
     split.set_max_sidebar_width(280.0);
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
-    bp.add_setter(&side_toggle, "visible", Some(&true.to_value()));
     {
         let a = app_state.clone();
         bp.connect_apply(move |_| a.hooks.narrow.borrow().iter().for_each(|f| f(true)));
         let a = app_state.clone();
-        bp.connect_unapply(move |_| a.hooks.narrow.borrow().iter().for_each(|f| f(false)));
+        let sp = split.clone();
+        bp.connect_unapply(move |_| {
+            sp.set_show_sidebar(!a.state.borrow().sidebar_hidden);
+            a.hooks.narrow.borrow().iter().for_each(|f| f(false));
+        });
     }
     window.add_breakpoint(bp);
     toasts.set_child(Some(&split));

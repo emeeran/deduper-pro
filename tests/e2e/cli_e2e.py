@@ -482,6 +482,44 @@ def test_cloud_drive_scan_move_and_undo():
     assert snapshot(LIB) == before, "undo did not restore the drive"
     assert not os.path.exists(f"{LIB}/dupes-found")
 
+
+def test_apply_a_review_saved_in_the_app():
+    """A review saved for later (selection plus an excluded group) is acted on as saved."""
+    fresh()
+    r, _ = report("exact")
+    groups = [g for g in r["groups"] if g["kind"] == "exact"]
+    assert len(groups) >= 2
+    marked = [False] * len(r["files"])
+    keeper = []
+    for g in r["groups"]:
+        k = g["members"][0]
+        keeper.append(k)
+        if g["kind"] == "exact":
+            for m in g["members"]:
+                if m != k and not r["files"][m]["reference"]:
+                    marked[m] = True
+    ex = groups[0]
+    for m in ex["members"]:
+        marked[m] = False  # what the app does when a group is excluded
+    rev = {"format": "deduper-review", "version": 1, "saved_at": 0, "title": "My review", "result": r,
+           "selection": {"marked": marked, "keeper": keeper}, "excluded": [min(ex["members"])], "include_similar": False}
+    sdir = os.path.join(HOME, ".local/share/deduper/saved")
+    os.makedirs(sdir)
+    path = os.path.join(sdir, "review.json")
+    json.dump(rev, open(path, "w"))
+    p = sh("saved", check=0)
+    assert "My review" in p.stdout, p.stdout
+    before = snapshot(LIB)
+    p = sh("apply", path, "--action", "trash", "--execute", check=0)
+    after = snapshot(LIB)
+    gone = {k for k in before if k not in after}
+    want = {rel(r["files"][i]["path"]) for i, on in enumerate(marked) if on}
+    assert gone == want, (gone, want)
+    assert all(rel(r["files"][m]["path"]) in after for m in ex["members"]), "the excluded group was touched"
+    # Applying the same review again: the trashed files are gone, so nothing is left to do.
+    p = sh("apply", path, "--action", "trash", "--execute")
+    assert "Nothing to do" in p.stdout and "are gone" in p.stderr, (p.stdout, p.stderr)
+
 # ---------------------------------------------------------------- runner
 
 def main():

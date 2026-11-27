@@ -24,6 +24,13 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.3
+
+- **Collapsible sidebar**: the button at the left of the header bar (or F9) hides the scan types for more room; the choice is remembered.
+- **Exclude a group from selection**: right-click a group (or long-press, or press the Menu key) and choose *Exclude Group from Selection*. Its files are unselected and stay out of Auto Select, the folder tools and Fix until you include it again from the same menu.
+- **Save results for later**: *Save for Later* (bookmark button in the results toolbar, or Ctrl+S) keeps the results with your selection, keepers and excluded groups. Saved reviews are listed in History (Open, or forget), and *Open Saved Results…* in the main menu (Ctrl+O) opens one from any folder, including a `deduper scan --json` report. On opening, every file is checked against the disk: files that are gone leave their group, changed files are unselected, and a group whose kept copy changed is excluded, so nothing is acted on from stale facts.
+- CLI: `deduper saved` lists saved reviews, and `deduper apply REVIEW.json --action …` acts on a saved review's selection.
+
 ## New in 0.2.2: cloud drives
 
 Google Drive, OneDrive, Dropbox, Box, pCloud, MEGA and the 40-odd other services [rclone](https://rclone.org) speaks.
@@ -100,7 +107,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.2_amd64.deb
+sudo apt install ./deduper_0.2.3_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
@@ -136,8 +143,8 @@ make test   # unit + integration tests of the core (safety invariants)
 make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
 ```
 
-- `tests/e2e/cli_e2e.py` (30 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, clones on file systems without support, and a cloud drive (a local-type rclone remote standing in for Google Drive): same groups as a local scan, only on-drive moves allowed, protected folders untouched, undo restores the drive.
-- `tests/e2e/gui_e2e.py` (68 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty), Tidy up, Preferences, duplicate folders, the welcome tour, and a cloud drive end to end (Add Cloud Drive, scan, on-drive move, undo, History). Screenshots of each step land in `$E2E_SHOTS`.
+- `tests/e2e/cli_e2e.py` (31 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, clones on file systems without support, and a cloud drive (a local-type rclone remote standing in for Google Drive): same groups as a local scan, only on-drive moves allowed, protected folders untouched, undo restores the drive; and a review saved in the app is applied with its selection and excluded group.
+- `tests/e2e/gui_e2e.py` (77 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty), Tidy up, Preferences, duplicate folders, the welcome tour, a cloud drive end to end (Add Cloud Drive, scan, on-drive move, undo, History), hiding the sidebar (remembered), excluding a group from its menu, and saving the review then reopening it from History. Screenshots of each step land in `$E2E_SHOTS`.
   Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
 
 ## CLI

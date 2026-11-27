@@ -26,6 +26,9 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Fri Nov 27 2026 Deduper contributors - 0.2.3-1
+- Collapsible sidebar, exclude a group from selection, save results for later.
+
 * Thu Nov 26 2026 Deduper contributors - 0.2.2-1
 - Cloud drives through rclone (Google Drive, OneDrive, Dropbox, Box, pCloud, MEGA).
 

@@ -13,8 +13,10 @@ USAGE:
   deduper scan <PATH>... [options]        Find duplicates (never changes files)
   deduper scan <PATH>... --action <A> [--execute]
                                           Find, auto-select and act (dry run unless --execute)
-  deduper apply <REPORT.json> --action <A> [--execute]
-                                          Act on a saved report
+  deduper apply <FILE.json> --action <A> [--execute]
+                                          Act on a saved report (--json) or a review saved in
+                                          the app (uses its selection and excluded groups)
+  deduper saved                           List reviews saved in the app for later
   deduper undo [--last | <BATCH_ID>]      Undo an action batch
   deduper history                         List past action batches
   deduper empty-old [--days N] [--execute]
@@ -345,7 +347,7 @@ fn print_csv(r: &ScanResult) {
 const BASH_COMPLETION: &str = r#"_deduper() {
     local cur prev cmds opts
     cur="${COMP_WORDS[COMP_CWORD]}"; prev="${COMP_WORDS[COMP_CWORD-1]}"
-    cmds="scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help"
+    cmds="scan apply undo history empty-old tidy restore saved cloud cache scheduled-check completions help"
     opts="--ref --mode --min-size --exclude --hidden --no-cache --threads --json --format --quiet --action --to --similar --prefer --avoid --keep --execute --last --days --version --help"
     case "$prev" in
         --mode) COMPREPLY=($(compgen -W "exact photos music videos docs names all" -- "$cur")); return;;
@@ -366,7 +368,7 @@ complete -F _deduper deduper
 const ZSH_COMPLETION: &str = r#"#compdef deduper
 _deduper() {
   local -a cmds
-  cmds=(scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help)
+  cmds=(scan apply undo history empty-old tidy restore saved cloud cache scheduled-check completions help)
   _arguments -C \
     '1:command:($cmds)' \
     '--ref[protected folder]:folder:_files -/' \
@@ -393,7 +395,7 @@ _deduper "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c deduper -f
-complete -c deduper -n __fish_use_subcommand -a "scan apply undo history empty-old tidy restore cloud cache scheduled-check completions help"
+complete -c deduper -n __fish_use_subcommand -a "scan apply undo history empty-old tidy restore saved cloud cache scheduled-check completions help"
 complete -c deduper -l ref -r -a "(__fish_complete_directories)" -d "Protected folder"
 complete -c deduper -l mode -x -a "exact photos music videos docs names all" -d "Scan modes"
 complete -c deduper -l min-size -x -d "Ignore smaller files"
@@ -509,7 +511,11 @@ fn restore(dir: &str, execute: bool) -> Result<i32, String> {
 fn act(r: &ScanResult, a: &Args, action: Action) -> Result<i32, String> {
     let rules = rules_from(a)?;
     let sel = auto_select(r, &rules, a.similar);
-    let plan = build_plan(r, &sel, action, false)?;
+    act_on(r, &sel, a, action)
+}
+
+fn act_on(r: &ScanResult, sel: &deduper_core::rules::Selection, a: &Args, action: Action) -> Result<i32, String> {
+    let plan = build_plan(r, sel, action, false)?;
     for w in &plan.warnings {
         eprintln!("warning: {}", w);
     }
@@ -626,8 +632,27 @@ fn run() -> Result<i32, String> {
         }
         "apply" => {
             let path = a.paths.first().ok_or("apply needs a report file")?;
-            let r: ScanResult = serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             let action = action_from(&a)?.ok_or("apply needs --action")?;
+            let txt = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            if txt.contains(deduper_core::saved::FORMAT) {
+                // A review saved in the app: act on its selection (re-checked against the disk),
+                // unless keeper rules were given on the command line.
+                let mut rev = deduper_core::saved::load(std::path::Path::new(path))?;
+                let fr = rev.refresh();
+                if !fr.is_clean() {
+                    eprintln!(
+                        "note: since it was saved, {} files are gone and {} changed; those are left alone ({} groups excluded, {} removed).",
+                        fr.gone, fr.changed, fr.groups_excluded, fr.groups_dropped
+                    );
+                }
+                if a.prefer.is_empty() && a.avoid.is_empty() && a.keep.is_none() && !a.similar {
+                    return act_on(&rev.result, &rev.selection, &a, action);
+                }
+                let mut sel = auto_select(&rev.result, &rules_from(&a)?, a.similar);
+                deduper_core::saved::apply_exclusions(&rev.result, &mut sel, &rev.excluded.iter().copied().collect());
+                return act_on(&rev.result, &sel, &a, action);
+            }
+            let r: ScanResult = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
             act(&r, &a, action)
         }
         "undo" => {
@@ -749,6 +774,24 @@ fn run() -> Result<i32, String> {
             }
             o => Err(format!("unknown cloud command {} (list or connect)", o)),
         },
+        "saved" => {
+            let list = deduper_core::saved::list();
+            if list.is_empty() {
+                println!("No saved results. Save a review in the app with Save for Later (Ctrl+S).");
+            }
+            for i in &list {
+                println!(
+                    "{}  {:<30} {:>4} groups  {:>5} selected ({})  {}",
+                    local_time(i.saved_at),
+                    i.title,
+                    i.groups,
+                    i.selected,
+                    fmt_size(i.selected_bytes),
+                    i.path.display()
+                );
+            }
+            Ok(0)
+        }
         "restore" => restore(a.paths.first().ok_or("restore needs a batch folder (the one holding MANIFEST.jsonl)")?, a.execute),
         "cache" => {
             let path = deduper_core::paths::cache_db().ok_or("no cache dir")?;

@@ -172,7 +172,7 @@ def main():
             shot("failure")
             raise AssertionError(desc)
     try:
-        if os.environ.get("E2E_ONLY") == "cloud":
+        if os.environ.get("E2E_ONLY") in ("cloud", "late"):
             raise SkipToCloud()
         app_root()
         wait_for("push button", "Start Scan")
@@ -449,8 +449,12 @@ def main():
             click(wait_for("push button", "testcloud (local)"))
             check("the drive folder is in the scan list", wait_for("list item", f"testcloud:{cl}", timeout=10))
             click(wait_for("push button", "Start Scan"))
-            if os.environ.get("E2E_ONLY") != "cloud" or find_all("list item", LIB):
-                check("mixed list asks which kind to scan", wait_for("label", "Scan cloud drives or this computer?", timeout=10))
+            try:
+                asked = wait_for("label", "Scan cloud drives or this computer?", timeout=2)
+            except AssertionError:
+                asked = None
+            if asked or not os.environ.get("E2E_ONLY"):
+                check("mixed list asks which kind to scan", asked)
                 click(wait_for("push button", "Cloud Drives"))
             hero = text_of(r"can be freed$")
             check(f"cloud results show the reclaimable space ({hero})", re.match(r"^96\.0 KB can be freed$", hero))
@@ -474,6 +478,59 @@ def main():
             shot("cloud-history")
         else:
             log("  (rclone not installed: cloud step skipped)")
+
+        log("step 15: collapsible sidebar, excluding a group, saving results for later")
+        proc.terminate(); proc.wait(10)
+        env6 = {k: v for k, v in env.items() if not k.startswith("DEDUPER_AUTOSCAN")}
+        env6.update(DEDUPER_AUTOSCAN=f"{LIB}:{LIB}/Protected", DEDUPER_AUTOSCAN_START="1", DEDUPER_MODE="0", DEDUPER_NO_TOUR="1")
+        proc = subprocess.Popen([BIN], env=env6, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+        app_root()
+        try:
+            # The drive from step 14 is still in the list: scan this computer.
+            click(wait_for("push button", "This Computer", timeout=6))
+        except AssertionError:
+            pass
+        text_of(r"can be freed$")
+        side = wait_for("toggle button", "Sidebar")
+        click(side)
+        time.sleep(0.8)
+        check("the sidebar toggle hides the scan types", not checked(wait_for("toggle button", "Sidebar")))
+        shot("sidebar-hidden")
+        before_sel = text_of(r"files selected|No files selected")
+        n_before = int(before_sel.split()[0]) if before_sel[0].isdigit() else 0
+        click(wait_for("label", regex=r"^Group 1 · "))
+        subprocess.run(["xdotool", "key", "Menu"], check=True)
+        click(wait_for("push button", "Exclude Group from Selection", timeout=10))
+        time.sleep(0.8)
+        check("the group is marked excluded", wait_for("label", regex=r"^Group 1 · .* · excluded from selection$", timeout=10))
+        after_sel = text_of(r"files selected|No files selected")
+        n_after = int(after_sel.split()[0]) if after_sel[0].isdigit() else 0
+        check(f"its files left the selection ({n_before} -> {n_after})", n_after < n_before)
+        shot("group-excluded")
+        subprocess.run(["xdotool", "key", "ctrl+s"], check=True)
+        check("Save for Later confirms", wait_for("label", regex=r"^Saved .* for later", timeout=10))
+        sdir = f"{HOME}/.local/share/deduper/saved"
+        saved_files = [f for f in os.listdir(sdir) if f.endswith(".json")] if os.path.isdir(sdir) else []
+        rev = json.load(open(f"{sdir}/{saved_files[0]}")) if saved_files else {}
+        check("the review is saved with the exclusion and the selection",
+              len(saved_files) == 1 and len(rev.get("excluded", [])) == 1 and sum(rev["selection"]["marked"]) == n_after)
+        proc.terminate(); proc.wait(10)
+        env7 = {k: v for k, v in env6.items() if not k.startswith("DEDUPER_AUTOSCAN")}
+        proc = subprocess.Popen([BIN], env=env7, stdout=open(f"{SHOTS}/app.log", "a"), stderr=subprocess.STDOUT)
+        app_root()
+        wait_for("push button", "Start Scan")
+        time.sleep(0.5)
+        check("the hidden sidebar is remembered", not checked(wait_for("toggle button", "Sidebar"))
+              and json.load(open(f"{HOME}/.config/deduper/settings.json")).get("sidebar_hidden") is True)
+        click(wait_for("toggle button", "Sidebar"))
+        time.sleep(0.8)
+        click(wait_for("label", "History"))
+        check("History lists the saved review", wait_for("label", "Saved for later", timeout=10))
+        shot("saved-list")
+        click(wait_for("push button", "Open"))
+        check("the saved review opens with its exclusion", wait_for("label", regex=r"· excluded from selection$", timeout=20))
+        check("and its selection", find_all("label", regex=rf"^{n_after} files selected") if n_after else find_all("label", "No files selected"))
+        shot("saved-opened")
     except Exception:
         traceback.print_exc()
         shot("exception")

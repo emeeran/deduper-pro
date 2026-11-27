@@ -29,8 +29,12 @@ Find duplicates. With
 .BI \-\-action " A"
 also auto\-select and act (dry run unless \-\-execute).
 .TP
-.BI "apply " REPORT.json
-Act on a report saved with \-\-json.
+.BI "apply " FILE.json
+Act on a report saved with \-\-json, or on a review saved in the app (its selection and excluded
+groups, re\-checked against the disk).
+.TP
+.B saved
+List reviews saved in the app for later.
 .TP
 .BR "undo " [ \-\-last | \fIBATCH\fR]
 Undo an action batch, including one interrupted by a crash.

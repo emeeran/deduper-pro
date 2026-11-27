@@ -152,6 +152,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             card.append(&name);
             card.append(&meta);
             item.set_child(Some(&card));
+            super::add_group_menu_gestures(&app, &ui, &card, item);
             let item_weak = item.downgrade();
             let app = app.clone();
             let ui = ui.clone();
@@ -189,7 +190,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             let file = &r.files[f];
             ui.updating.set(true);
             check.set_active(s.sel.marked[f]);
-            check.set_sensitive(!file.reference);
+            check.set_sensitive(!file.reference && !super::is_excluded(&s, r, g));
             check.update_property(&[gtk::accessible::Property::Label(&format!("Select {}", file.path.display()))]);
             ui.updating.set(false);
             for c in ["keeper-badge", "protected-badge"] {

@@ -455,6 +455,14 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     views.append(&list_t);
     views.append(&grid_t);
     tools.append(&views);
+    let save_btn = gtk::Button::from_icon_name("bookmark-new-symbolic");
+    save_btn.set_tooltip_text(Some("Save for later (Ctrl+S): keep these results and your selection to finish another time"));
+    save_btn.update_property(&[gtk::accessible::Property::Label("Save for Later")]);
+    {
+        let app = app.clone();
+        save_btn.connect_clicked(move |_| save_for_later(&app));
+    }
+    tools.append(&save_btn);
     tools.append(&export_button(app));
     // On a narrow window the toolbar scrolls sideways instead of forcing the window wider.
     let tools_scroll =
@@ -868,11 +876,201 @@ pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
     }
 }
 
+fn is_excluded(s: &crate::state::State, r: &ScanResult, g: usize) -> bool {
+    !s.excluded.is_empty() && r.groups.get(g).is_some_and(|grp| s.excluded.contains(&deduper_core::saved::group_key(grp)))
+}
+
+/// Leave a group out of selection (auto select, Select All and Fix skip it), or take it back in.
+fn set_excluded(app: &Rc<App>, ui: &Rc<Ui>, g: usize, on: bool) {
+    {
+        let mut s = app.state.borrow_mut();
+        let Some(r) = s.result.clone() else { return };
+        let Some(grp) = r.groups.get(g) else { return };
+        let key = deduper_core::saved::group_key(grp);
+        if on {
+            s.excluded.insert(key);
+            for &m in &grp.members {
+                s.sel.marked[m] = false;
+            }
+        } else {
+            s.excluded.remove(&key);
+            // Back in: select it the way auto select would.
+            if grp.kind == MatchKind::Exact || (s.include_similar && grp.detector != "name") {
+                deduper_core::rules::mark_group(&r, &mut s.sel, g);
+            }
+        }
+    }
+    ui.refresh_group(g);
+    ui.update_summary(app);
+    app.toast(if on { "Group excluded from selection. Right-click it to include it again." } else { "Group included in selection again." });
+}
+
+/// Right-click (or the Menu key) on a group: exclude or include it, or compare it.
+fn show_group_menu(app: &Rc<App>, ui: &Rc<Ui>, parent: &gtk::Widget, g: usize, at: Option<(f64, f64)>) {
+    let excluded = {
+        let s = app.state.borrow();
+        let Some(r) = s.result.clone() else { return };
+        is_excluded(&s, &r, g)
+    };
+    let pop = gtk::Popover::new();
+    pop.set_has_arrow(false);
+    pop.set_halign(gtk::Align::Start);
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let mk = |label: &str| {
+        let btn = gtk::Button::with_label(label);
+        btn.add_css_class("flat");
+        if let Some(l) = btn.child().and_downcast::<gtk::Label>() {
+            l.set_xalign(0.0);
+        }
+        b.append(&btn);
+        btn
+    };
+    let toggle = mk(if excluded { "Include Group in Selection" } else { "Exclude Group from Selection" });
+    let compare = mk("Compare Side by Side");
+    {
+        let (app, ui, pop) = (app.clone(), ui.clone(), pop.clone());
+        toggle.connect_clicked(move |_| {
+            pop.popdown();
+            set_excluded(&app, &ui, g, !excluded);
+        });
+    }
+    {
+        let (app, ui, pop) = (app.clone(), ui.clone(), pop.clone());
+        compare.connect_clicked(move |_| {
+            pop.popdown();
+            open_compare(&app, &ui, g);
+        });
+    }
+    pop.set_child(Some(&b));
+    pop.set_parent(parent);
+    if let Some((x, y)) = at {
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    }
+    pop.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    pop.popup();
+}
+
+/// Right-click and long-press on a list cell or grid card open the group menu.
+fn add_group_menu_gestures(app: &Rc<App>, ui: &Rc<Ui>, w: &impl IsA<gtk::Widget>, item: &gtk::ListItem) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_SECONDARY);
+    let long = gtk::GestureLongPress::new();
+    long.set_touch_only(true);
+    for (gesture, is_click) in [(click.upcast::<gtk::Gesture>(), true), (long.upcast::<gtk::Gesture>(), false)] {
+        let item_weak = item.downgrade();
+        let (app, ui) = (app.clone(), ui.clone());
+        let w2 = w.clone().upcast::<gtk::Widget>();
+        let open = move |x: f64, y: f64| {
+            let Some(item) = item_weak.upgrade() else { return };
+            let g = match item.item().and_then(|o| row_of(&o)) {
+                Some(Row::File(g, _)) | Some(Row::Header(g, _)) => g,
+                None => return,
+            };
+            show_group_menu(&app, &ui, &w2, g, Some((x, y)));
+        };
+        if is_click {
+            let c = gesture.downcast::<gtk::GestureClick>().unwrap();
+            c.connect_pressed(move |c, _, x, y| {
+                c.set_state(gtk::EventSequenceState::Claimed);
+                open(x, y);
+            });
+            w.add_controller(c);
+        } else {
+            let l = gesture.downcast::<gtk::GestureLongPress>().unwrap();
+            l.connect_pressed(move |_, x, y| open(x, y));
+            w.add_controller(l);
+        }
+    }
+}
+
+/// Save the current review (results, selection, keepers, exclusions) to reopen and act on later.
+pub fn save_for_later(app: &Rc<App>) {
+    let rev = {
+        let s = app.state.borrow();
+        let Some(r) = s.result.clone() else {
+            drop(s);
+            app.toast("Nothing to save yet: run a scan first.");
+            return;
+        };
+        let mut ex: Vec<usize> = s.excluded.iter().copied().collect();
+        ex.sort();
+        deduper_core::saved::SavedReview::new((*r).clone(), s.sel.clone(), ex, s.include_similar, None)
+    };
+    let existing = app.state.borrow().saved_from.clone().filter(|p| p.starts_with(deduper_core::saved::saved_dir().unwrap_or_default()));
+    let res = match &existing {
+        Some(p) => rev.save(p).map(|_| p.clone()),
+        None => rev.save_new(),
+    };
+    match res {
+        Ok(p) => {
+            app.state.borrow_mut().saved_from = Some(p);
+            let t = adw::Toast::new(&format!("Saved \"{}\" for later. Open it from History.", rev.title));
+            t.set_timeout(6);
+            t.set_button_label(Some("Show"));
+            let app2 = app.clone();
+            t.connect_button_clicked(move |_| app2.show_history());
+            app.toasts.add_toast(t);
+            if let Some(f) = app.hooks.history_refresh.get() {
+                f();
+            }
+        }
+        Err(e) => app.toast(&format!("Could not save: {}", e)),
+    }
+}
+
+/// Open a saved review (or a `deduper scan --json` report), re-checking its files off the main thread.
+pub fn open_saved(app: &Rc<App>, path: PathBuf) {
+    let (tx, rx) = async_channel::bounded::<Result<(deduper_core::saved::SavedReview, deduper_core::saved::Freshness), String>>(1);
+    let p2 = path.clone();
+    std::thread::spawn(move || {
+        let r = deduper_core::saved::load(&p2).map(|mut rev| {
+            let fr = rev.refresh();
+            (rev, fr)
+        });
+        let _ = tx.send_blocking(r);
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Ok((rev, fr))) => app.load_review(rev, Some(path), &fr),
+            Ok(Err(e)) => app.toast(&format!("Could not open: {}", e)),
+            Err(_) => {}
+        }
+    });
+}
+
+/// "Open Saved Results…": pick a file.
+pub fn open_saved_dialog(app: &Rc<App>) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Deduper results (JSON)"));
+    filter.add_pattern("*.json");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let mut b = gtk::FileDialog::builder().title("Open saved results").modal(true).filters(&filters);
+    if let Some(d) = deduper_core::saved::saved_dir().filter(|d| d.is_dir()) {
+        b = b.initial_folder(&gio::File::for_path(d));
+    }
+    let dlg = b.build();
+    let app2 = app.clone();
+    dlg.open(Some(&app.window), gio::Cancellable::NONE, move |res| {
+        if let Ok(f) = res {
+            if let Some(p) = f.path() {
+                open_saved(&app2, p);
+            }
+        }
+    });
+}
+
 fn apply_rules(app: &Rc<App>, ui: &Rc<Ui>, rules: Vec<Rule>) {
     {
         let mut s = app.state.borrow_mut();
         let Some(r) = s.result.clone() else { return };
-        s.sel = auto_select(&r, &rules, s.include_similar);
+        let mut sel = auto_select(&r, &rules, s.include_similar);
+        deduper_core::saved::apply_exclusions(&r, &mut sel, &s.excluded);
+        s.sel = sel;
         s.rules = rules;
     }
     ui.refresh_all();
@@ -895,6 +1093,7 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
             b.append(&check);
             b.append(&badge);
             item.set_child(Some(&b));
+            add_group_menu_gestures(&app, &ui, &b, item);
             let app = app.clone();
             let ui = ui.clone();
             let item_weak = item.downgrade();
@@ -935,7 +1134,8 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
                     check.set_active(s.sel.marked[f]);
                     // Screen readers (and the end-to-end tests) find each checkbox by its file path.
                     check.update_property(&[gtk::accessible::Property::Label(&format!("Select {}", file.path.display()))]);
-                    check.set_sensitive(!file.reference);
+                    let excluded = is_excluded(&s, r, g);
+                    check.set_sensitive(!file.reference && !excluded);
                     if file.reference {
                         badge.set_text("PROTECTED");
                         badge.add_css_class("protected-badge");
@@ -975,6 +1175,8 @@ fn set_marked(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize, want: bool) -> boo
             let others_unmarked: Vec<usize> = group.members.iter().copied().filter(|&m| m != f && !s.sel.marked[m]).collect();
             if r.files[f].reference {
                 Some("Files in protected folders are never changed.")
+            } else if is_excluded(&s, &r, g) {
+                Some("This group is excluded from selection. Right-click it to include it again.")
             } else if others_unmarked.is_empty() {
                 Some("Each group keeps at least one copy. Unmark another file first.")
             } else {
@@ -1013,6 +1215,14 @@ fn install_space_toggle(app: &Rc<App>, ui: &Rc<Ui>) {
     let app2 = app.clone();
     let ui2 = ui.clone();
     key.connect_key_pressed(move |_, keyval, _, mods| {
+        // Menu key or Shift+F10: the group menu for the highlighted row.
+        let menu_key = keyval == gtk::gdk::Key::Menu || (keyval == gtk::gdk::Key::F10 && mods == gtk::gdk::ModifierType::SHIFT_MASK);
+        if menu_key && app2.stack.visible_child_name().as_deref() == Some("results") {
+            if let Some(Row::File(g, _) | Row::Header(g, _)) = ui2.selection.selected_item().and_then(|o| row_of(&o)) {
+                show_group_menu(&app2, &ui2, ui2.cv.upcast_ref(), g, None);
+                return glib::Propagation::Stop;
+            }
+        }
         if keyval != gtk::gdk::Key::space || !mods.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -1039,6 +1249,7 @@ fn install_space_toggle(app: &Rc<App>, ui: &Rc<Ui>) {
 
 fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str, expand: bool, which: u8) {
     let factory = gtk::SignalListItemFactory::new();
+    let (app_s, ui_s) = (app.clone(), ui.clone());
     factory.connect_setup(move |_, obj| {
         let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
         let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1068,6 +1279,7 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
             b.append(&l);
         }
         item.set_child(Some(&b));
+        add_group_menu_gestures(&app_s, &ui_s, &b, item);
     });
     {
         let app = app.clone();
@@ -1095,6 +1307,7 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
                 Row::Header(g, n) => {
                     let grp = &r.groups[g];
                     let text = match which {
+                        0 if is_excluded(&s, r, g) => format!("Group {} · {} files · {} · excluded from selection", n, grp.members.len(), grp.category.label()),
                         0 => format!("Group {} · {} files · {}", n, grp.members.len(), grp.category.label()),
                         2 => {
                             let max = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
@@ -1406,7 +1619,7 @@ fn select_folder_copies(app: &Rc<App>, keep_dir: &std::path::Path, remove_dirs: 
     let mut n = 0;
     for (gi, g) in r.groups.iter().enumerate() {
         let in_remove = |m: usize| remove_dirs.iter().any(|d| r.files[m].path.starts_with(d));
-        if !g.members.iter().any(|&m| in_remove(m)) {
+        if is_excluded(&s, &r, gi) || !g.members.iter().any(|&m| in_remove(m)) {
             continue;
         }
         let k = s.sel.keeper[gi];
@@ -2093,8 +2306,23 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
+    // Reviews saved for later.
+    let saved_title = gtk::Label::new(Some("Saved for later"));
+    saved_title.set_xalign(0.0);
+    saved_title.add_css_class("heading");
+    saved_title.set_margin_top(6);
+    let saved_list = gtk::ListBox::new();
+    saved_list.add_css_class("boxed-list");
+    saved_list.set_selection_mode(gtk::SelectionMode::None);
+    let done_title = gtk::Label::new(Some("Clean-ups"));
+    done_title.set_xalign(0.0);
+    done_title.add_css_class("heading");
+    done_title.set_margin_top(6);
     page.append(&t);
     page.append(&sub);
+    page.append(&saved_title);
+    page.append(&saved_list);
+    page.append(&done_title);
     page.append(&list);
 
     let dummy_ui: Rc<RefCell<Option<Rc<Ui>>>> = Rc::new(RefCell::new(None));
@@ -2103,6 +2331,59 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
         let list = list.clone();
         let _ = dummy_ui;
         move || {
+            while let Some(c) = saved_list.first_child() {
+                saved_list.remove(&c);
+            }
+            let saved = deduper_core::saved::list();
+            saved_title.set_visible(!saved.is_empty());
+            saved_list.set_visible(!saved.is_empty());
+            for sv in saved {
+                let subtitle = format!(
+                    "Saved {} · {} groups · {} files selected ({}) · {} can be freed",
+                    fmt_time_s(sv.saved_at),
+                    sv.groups,
+                    sv.selected,
+                    fmt_size(sv.selected_bytes),
+                    fmt_size(sv.reclaimable)
+                );
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&sv.title).as_str())
+                    .subtitle(glib::markup_escape_text(&subtitle).as_str())
+                    .build();
+                row.add_prefix(&gtk::Image::from_icon_name("bookmark-new-symbolic"));
+                let open_b = gtk::Button::with_label("Open");
+                open_b.add_css_class("suggested-action");
+                open_b.set_valign(gtk::Align::Center);
+                {
+                    let app = app.clone();
+                    let p = sv.path.clone();
+                    open_b.connect_clicked(move |_| open_saved(&app, p.clone()));
+                }
+                let del = gtk::Button::from_icon_name("user-trash-symbolic");
+                del.add_css_class("flat");
+                del.set_valign(gtk::Align::Center);
+                del.set_tooltip_text(Some("Forget this saved review (your files are not touched)"));
+                del.update_property(&[gtk::accessible::Property::Label(&format!("Forget {}", sv.title))]);
+                {
+                    let app = app.clone();
+                    let p = sv.path.clone();
+                    del.connect_clicked(move |_| {
+                        let _ = std::fs::remove_file(&p);
+                        if app.state.borrow().saved_from.as_ref() == Some(&p) {
+                            app.state.borrow_mut().saved_from = None;
+                        }
+                        let app2 = app.clone();
+                        glib::idle_add_local_once(move || {
+                            if let Some(f) = app2.hooks.history_refresh.get() {
+                                f();
+                            }
+                        });
+                    });
+                }
+                row.add_suffix(&open_b);
+                row.add_suffix(&del);
+                saved_list.append(&row);
+            }
             while let Some(c) = list.first_child() {
                 list.remove(&c);
             }

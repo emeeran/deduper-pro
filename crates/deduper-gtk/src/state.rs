@@ -103,6 +103,12 @@ pub struct State {
     /// Folders saved before the app was opened on other folders (from a file manager), so
     /// that one-off folders do not replace the remembered setup.
     pub saved_roots: Option<Vec<Root>>,
+    /// The user hid the scan-type sidebar (wide windows; narrow ones always overlay it).
+    pub sidebar_hidden: bool,
+    /// Groups left out of selection (by deduper_core::saved::group_key).
+    pub excluded: HashSet<usize>,
+    /// The saved review these results came from (Save for Later writes back to it).
+    pub saved_from: Option<PathBuf>,
 }
 
 /// A named setup: folders, scan type and options.
@@ -138,6 +144,7 @@ pub struct Settings {
     pub rules: Option<Vec<Rule>>,
     pub profiles: Vec<Profile>,
     pub view_grid: bool,
+    pub sidebar_hidden: bool,
 }
 
 pub fn settings_path() -> Option<PathBuf> {
@@ -214,6 +221,9 @@ impl App {
                 base_rules: default_rules(),
                 profiles: Vec::new(),
                 saved_roots: None,
+                sidebar_hidden: false,
+                excluded: HashSet::new(),
+                saved_from: None,
             }),
             hooks: Hooks::default(),
         };
@@ -237,6 +247,7 @@ impl App {
                 s.rules = r;
             }
             s.profiles = st.profiles;
+            s.sidebar_hidden = st.sidebar_hidden;
         }
         app
     }
@@ -250,6 +261,7 @@ impl App {
             rules: (s.base_rules != default_rules()).then(|| s.base_rules.clone()),
             profiles: s.profiles.clone(),
             view_grid: false,
+            sidebar_hidden: s.sidebar_hidden,
             roots: roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
             mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
             min_size: s.min_size,
@@ -511,6 +523,8 @@ impl App {
             s.removed.clear();
             let sel = deduper_core::rules::auto_select(&r, &s.rules, s.include_similar);
             s.sel = sel;
+            s.excluded.clear();
+            s.saved_from = None;
             s.result = Some(Rc::new(r));
             s.filter = None;
             s.search.clear();
@@ -520,6 +534,44 @@ impl App {
         }
         self.stack.set_visible_child_name("results");
         self.notify_done();
+    }
+
+    /// Show a saved review (already re-checked against the disk) as the current results.
+    pub fn load_review(&self, rev: deduper_core::saved::SavedReview, path: Option<PathBuf>, fr: &deduper_core::saved::Freshness) {
+        if self.state.borrow().cancel.is_some() {
+            self.toast("Wait for the scan to finish first.");
+            return;
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.removed.clear();
+            s.sel = rev.selection;
+            s.excluded = rev.excluded.into_iter().collect();
+            s.include_similar = rev.include_similar;
+            s.result = Some(Rc::new(rev.result));
+            s.filter = None;
+            s.search.clear();
+            s.saved_from = path;
+        }
+        if let Some(f) = self.hooks.results_ready.get() {
+            f();
+        }
+        self.stack.set_visible_child_name("results");
+        if !fr.is_clean() {
+            let mut parts = Vec::new();
+            if fr.gone > 0 {
+                parts.push(format!("{} files are gone", fr.gone));
+            }
+            if fr.changed > 0 {
+                parts.push(format!("{} changed", fr.changed));
+            }
+            let mut msg = format!("Since this was saved, {}. They were left out", parts.join(" and "));
+            if fr.groups_excluded > 0 {
+                msg.push_str(&format!(", and {} groups whose kept copy changed are excluded", fr.groups_excluded));
+            }
+            msg.push('.');
+            self.toast(&msg);
+        }
     }
 
     /// Desktop notification when a scan ends while the window is in the background.

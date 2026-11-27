@@ -11,6 +11,7 @@ pub mod paths;
 pub mod plan;
 pub mod report;
 pub mod rules;
+pub mod saved;
 pub mod scan;
 pub mod similar;
 pub mod tidy;
