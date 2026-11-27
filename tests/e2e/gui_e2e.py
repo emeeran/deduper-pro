@@ -531,6 +531,72 @@ def main():
         check("the saved review opens with its exclusion", wait_for("label", regex=r"· excluded from selection$", timeout=20))
         check("and its selection", find_all("label", regex=rf"^{n_after} files selected") if n_after else find_all("label", "No files selected"))
         shot("saved-opened")
+
+        log("step 16: User Manual, CSV export and import")
+        subprocess.run(["xdotool", "key", "F10"], check=True)
+        time.sleep(0.8)
+        # GTK 4.14 menu items have no accessible names, so walk the menu with the keyboard:
+        # the fifth item is User Manual, right after Welcome Tour.
+        items = [n for a in pyatspi.Registry.getDesktop(0) for n in walk(a) if n.getRoleName() == "menu item"]
+        check(f"the main menu has 7 items ({len(items)})", len(items) == 7)
+        for _ in range(4):  # the first item is highlighted when the menu opens
+            subprocess.run(["xdotool", "key", "Down"], check=True)
+            time.sleep(0.15)
+        shot("menu")
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        check("its fifth item, below Welcome Tour, opens the User Manual", wait_for("label", "Getting started", timeout=10))
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+        gone("label", "Saving, exporting and importing", timeout=10)
+        time.sleep(1.5)
+        subprocess.run(["xdotool", "key", "F1"], check=True)
+        check("F1 opens the User Manual", wait_for("label", "Getting started", timeout=10) and find_all("label", "Saving, exporting and importing"))
+        shot("manual")
+        time.sleep(0.5)
+        subprocess.run(["xdotool", "type", "--delay", "20", "rclone"], check=True)
+        time.sleep(1.0)
+        check("searching the manual narrows the chapters", find_all("label", "Cloud drives") and not find_all("label", "Keyboard shortcuts"))
+        shot("manual-search")
+        subprocess.run(["xdotool", "key", "Escape"], check=True)  # clears the search
+        time.sleep(0.3)
+        subprocess.run(["xdotool", "key", "Escape"], check=True)  # closes the dialog
+        gone("label", "Saving, exporting and importing", timeout=10)
+        csv_path = f"{HOME}/exported.csv"
+        click(wait_for("toggle button", "Export or Import"))
+        click(wait_for("push button", "Export as CSV…", timeout=10))
+        time.sleep(1.5)
+        subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
+        subprocess.run(["xdotool", "type", "--delay", "10", csv_path], check=True)
+        time.sleep(0.5)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        end = time.time() + 10
+        while time.time() < end and not os.path.exists(csv_path):
+            time.sleep(0.3)
+        import csv as _csv
+        rows = list(_csv.DictReader(open(csv_path))) if os.path.exists(csv_path) else []
+        check("Export as CSV writes the selection, keepers and the excluded group",
+              rows and sum(r["selected"] == "true" for r in rows) == n_after and any(r["excluded"] == "true" for r in rows)
+              and all(not (r["keeper"] == "true" and r["selected"] == "true") for r in rows))
+        # Edit it like a spreadsheet would: untick one selected file.
+        first = next((r for r in rows if r["selected"] == "true"), None)
+        if first:
+            first["selected"] = "false"
+        edited = f"{HOME}/edited.csv"
+        with open(edited, "w", newline="") as fh:
+            w = _csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader(); w.writerows(rows)
+        click(wait_for("toggle button", "Export or Import"))
+        click(wait_for("push button", "Import from CSV…", timeout=10))
+        time.sleep(1.5)
+        subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
+        time.sleep(0.3)
+        subprocess.run(["xdotool", "type", "--delay", "10", edited], check=True)
+        time.sleep(0.5)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        want = n_after - 1
+        check(f"Import from CSV opens the edited sheet with its selection ({want})",
+              wait_for("label", regex=rf"^{want} files? selected" if want else r"^No files selected", timeout=20))
+        check("and the excluded group", find_all("label", regex=r"· excluded from selection$"))
+        shot("csv-imported")
     except Exception:
         traceback.print_exc()
         shot("exception")

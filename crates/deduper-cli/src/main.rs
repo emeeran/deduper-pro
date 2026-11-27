@@ -14,8 +14,9 @@ USAGE:
   deduper scan <PATH>... --action <A> [--execute]
                                           Find, auto-select and act (dry run unless --execute)
   deduper apply <FILE.json> --action <A> [--execute]
-                                          Act on a saved report (--json) or a review saved in
-                                          the app (uses its selection and excluded groups)
+                                          Act on a saved report (--json), a review saved in the
+                                          app, or a CSV exported from it (possibly edited in a
+                                          spreadsheet): uses its selection and excluded groups
   deduper saved                           List reviews saved in the app for later
   deduper undo [--last | <BATCH_ID>]      Undo an action batch
   deduper history                         List past action batches
@@ -298,14 +299,6 @@ fn print_groups(r: &ScanResult, quiet: bool) {
     );
 }
 
-fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
-}
-
 /// "2026-11-26 14:05" in local time.
 fn local_time(secs: i64) -> String {
     let t = secs as libc::time_t;
@@ -317,31 +310,11 @@ fn local_time(secs: i64) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
 
-fn print_csv(r: &ScanResult) {
-    println!("group,kind,score,detector,path,size,mtime_ns,protected,width,height,duration_s,bitrate_kbps");
-    for (gi, g) in r.groups.iter().enumerate() {
-        for &m in &g.members {
-            let f = &r.files[m];
-            println!(
-                "{},{},{},{},{},{},{},{},{},{},{},{}",
-                gi + 1,
-                match g.kind {
-                    MatchKind::Exact => "identical",
-                    MatchKind::Similar => "similar",
-                },
-                g.score,
-                g.detector,
-                csv_field(&f.path.to_string_lossy()),
-                f.size,
-                f.mtime_ns,
-                f.reference,
-                f.media.width.map(|v| v.to_string()).unwrap_or_default(),
-                f.media.height.map(|v| v.to_string()).unwrap_or_default(),
-                f.media.duration_s.map(|v| format!("{:.1}", v)).unwrap_or_default(),
-                f.media.bitrate_kbps.map(|v| v.to_string()).unwrap_or_default(),
-            );
-        }
-    }
+fn print_csv(r: &ScanResult, a: &Args) {
+    // With the recommended selection, so the CSV can be edited and given back to `apply`.
+    let rules = rules_from(a).unwrap_or_else(|_| default_rules());
+    let sel = auto_select(r, &rules, a.similar);
+    print!("{}", deduper_core::report::to_csv_full(r, Some(&sel), &Default::default()));
 }
 
 const BASH_COMPLETION: &str = r#"_deduper() {
@@ -616,7 +589,7 @@ fn run() -> Result<i32, String> {
             if a.format.as_deref() == Some("json") && a.json.is_none() {
                 println!("{}", serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?);
             } else if a.format.as_deref() == Some("csv") {
-                print_csv(&r);
+                print_csv(&r, &a);
             } else if a.json.as_deref() != Some("-") {
                 print_groups(&r, a.quiet);
                 if !a.quiet {
@@ -634,7 +607,8 @@ fn run() -> Result<i32, String> {
             let path = a.paths.first().ok_or("apply needs a report file")?;
             let action = action_from(&a)?.ok_or("apply needs --action")?;
             let txt = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            if txt.contains(deduper_core::saved::FORMAT) {
+            let is_csv = path.to_ascii_lowercase().ends_with(".csv");
+            if is_csv || txt.contains(deduper_core::saved::FORMAT) {
                 // A review saved in the app: act on its selection (re-checked against the disk),
                 // unless keeper rules were given on the command line.
                 let mut rev = deduper_core::saved::load(std::path::Path::new(path))?;

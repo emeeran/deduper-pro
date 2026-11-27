@@ -38,3 +38,7 @@ for po in po/*.po; do
   install -d "$STAGE/usr/share/locale/$lang/LC_MESSAGES"
   msgfmt -o "$STAGE/usr/share/locale/$lang/LC_MESSAGES/deduper.mo" "$po"
 done
+# The User Manual as a web page (the app's "Open in Browser" button opens it).
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+install -d "$STAGE/usr/share/deduper"
+python3 scripts/manual-html.py data/manual.md "$STAGE/usr/share/deduper/manual.html" "$VERSION"

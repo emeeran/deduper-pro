@@ -19,7 +19,10 @@
   <provides><binary>deduper-gtk</binary><binary>deduper</binary></provides>
   <categories><category>Utility</category></categories>
   <content_rating type="oars-1.1"/>
+  <url type="homepage">https://github.com/emeeran/deduper-pro</url>
+  <url type="bugtracker">https://github.com/emeeran/deduper-pro/issues</url>
   <releases>
+    <release version="0.2.4" date="2026-11-27"><description><p>Export results to CSV with your selection, keepers and excluded groups, edit them in a spreadsheet, and import them back. A full User Manual is built in (Help menu or F1).</p></description></release>
     <release version="0.2.3" date="2026-11-27"><description><p>The sidebar can be hidden. Right-click a group to exclude it from selection. Save results with your selection to finish and act on them later.</p></description></release>
     <release version="0.2.2" date="2026-11-26"><description><p>Cloud drives: find exact duplicates on Google Drive, OneDrive, Dropbox, Box, pCloud and MEGA through rclone, using the checksums the provider keeps (nothing is downloaded), and move them to dupes-found on the same drive, undoable from History.</p></description></release>
     <release version="0.2.1" date="2026-11-26"><description><p>HEIC, AVIF, RAW, MOBI/AZW3 and CBZ support, duplicate folders, Tidy up, thumbnail view, export, keeper rule editor, profiles, pause and resume, copy-on-write clones, a 15-second undo for permanent deletes, a weekly check and file manager integration.</p></description></release>

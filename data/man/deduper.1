@@ -29,9 +29,10 @@ Find duplicates. With
 .BI \-\-action " A"
 also auto\-select and act (dry run unless \-\-execute).
 .TP
-.BI "apply " FILE.json
-Act on a report saved with \-\-json, or on a review saved in the app (its selection and excluded
-groups, re\-checked against the disk).
+.BI "apply " FILE.json|FILE.csv
+Act on a report saved with \-\-json, on a review saved in the app (its selection and excluded
+groups, re\-checked against the disk), or on a CSV export (\-\-format csv, or Export in the app),
+edited in a spreadsheet: its selected, keeper and excluded columns are used.
 .TP
 .B saved
 List reviews saved in the app for later.

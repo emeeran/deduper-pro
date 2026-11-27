@@ -4,6 +4,7 @@
 //! (choose folders -> scan -> review and fix), plus a history page for undo.
 mod cloud;
 mod i18n;
+mod manual;
 mod prefs;
 mod results;
 mod setup;
@@ -66,6 +67,14 @@ fn main() -> glib::ExitCode {
     // `deduper-gtk FOLDER...` (and "Find Duplicates" in a file manager) opens with those folders.
     app.connect_open(|app, files, _| {
         let a = build_window(app);
+        // A saved review or a results file (JSON or CSV) opens as results.
+        if let [f] = files {
+            if let Some(p) = f.path().filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("csv")))
+            {
+                results::open_saved(&a, p);
+                return;
+            }
+        }
         let roots: Vec<deduper_core::Root> = files
             .iter()
             .filter_map(|f| f.path())
@@ -176,6 +185,7 @@ const SHORTCUTS_UI: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
           <object class="GtkShortcutsGroup">
             <property name="title">General</property>
             <child><object class="GtkShortcutsShortcut"><property name="title">Keyboard shortcuts</property><property name="accelerator">&lt;Ctrl&gt;question</property></object></child>
+            <child><object class="GtkShortcutsShortcut"><property name="title">User manual</property><property name="accelerator">F1</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Show or hide the sidebar</property><property name="accelerator">F9</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Preferences</property><property name="accelerator">&lt;Ctrl&gt;comma</property></object></child>
             <child><object class="GtkShortcutsShortcut"><property name="title">Quit</property><property name="accelerator">&lt;Ctrl&gt;q</property></object></child>
@@ -239,6 +249,7 @@ fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a:
         ("win.select-none", &["<Ctrl><Shift>a"]),
         ("win.fix", &["Delete"]),
         ("win.toggle-sidebar", &["F9"]),
+        ("win.manual", &["F1"]),
         ("win.save-results", &["<Ctrl>s"]),
         ("win.open-saved", &["<Ctrl>o"]),
     ] {
@@ -366,6 +377,7 @@ fn build_window(app: &adw::Application) -> Rc<App> {
     menu.append_section(None, &file_section);
     menu.append(Some(&i18n::tr("Preferences")), Some("win.preferences"));
     menu.append(Some(&i18n::tr("Welcome Tour")), Some("win.tour"));
+    menu.append(Some(&i18n::tr("User Manual")), Some("win.manual"));
     menu.append(Some(&i18n::tr("Keyboard Shortcuts")), Some("win.show-help-overlay"));
     menu.append(Some(&i18n::tr("About Deduper")), Some("win.about"));
     let menu_btn = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main menu").primary(true).build();
@@ -411,6 +423,10 @@ fn build_window(app: &adw::Application) -> Rc<App> {
         let a = app_state.clone();
         let act = gio::SimpleAction::new("tour", None);
         act.connect_activate(move |_, _| tour::open(&a));
+        window.add_action(&act);
+        let a = app_state.clone();
+        let act = gio::SimpleAction::new("manual", None);
+        act.connect_activate(move |_, _| manual::open(&a));
         window.add_action(&act);
     }
     install_shortcuts(app, &window, &app_state);

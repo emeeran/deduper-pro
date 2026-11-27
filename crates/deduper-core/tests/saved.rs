@@ -88,3 +88,75 @@ fn opens_a_plain_scan_report() {
     assert_eq!(rev.selection.marked_count(), 1, "a plain report gets the recommended selection");
     assert!(saved::load(&d.join("x/1.bin")).is_err());
 }
+
+#[test]
+fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
+    use deduper_core::report::{from_csv, parse_csv, to_csv_full};
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("lib, with \"quotes\"");
+    for (i, name) in ["a", "b", "c"].iter().enumerate() {
+        write(&d.join(format!("keep/{}.bin", name)), &blob(i as u8, 9_000 + i));
+        write(&d.join(format!("copy 1/{}.bin", name)), &blob(i as u8, 9_000 + i));
+        write(&d.join(format!("copy 2/{}.bin", name)), &blob(i as u8, 9_000 + i));
+    }
+    let opts = ScanOptions { roots: vec![Root { path: d.clone(), reference: false }], cache_path: None, min_size: 1, ..Default::default() };
+    let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
+    let mut sel = auto_select(&r, &default_rules(), false);
+    let ex: HashSet<usize> = [group_key(&r.groups[1])].into();
+    apply_exclusions(&r, &mut sel, &ex);
+    let csv = to_csv_full(&r, Some(&sel), &ex);
+    assert_eq!(parse_csv(&csv, ',').len(), 1 + 9);
+
+    let mut back = from_csv(&csv, "test").unwrap();
+    assert!(back.refresh().is_clean());
+    assert_eq!(back.result.groups.len(), 3);
+    let by_path = |rv: &SavedReview| -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> =
+            rv.result.files.iter().enumerate().map(|(i, f)| (f.path.to_string_lossy().into_owned(), rv.selection.marked[i])).collect();
+        v.sort();
+        v
+    };
+    let orig = SavedReview::new(r.clone(), sel.clone(), ex.iter().copied().collect(), false, None);
+    assert_eq!(by_path(&back), by_path(&orig));
+    let keepers = |rv: &SavedReview| -> Vec<String> {
+        let mut v: Vec<String> = rv.selection.keeper.iter().map(|&k| rv.result.files[k].path.to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(keepers(&back), keepers(&orig));
+    assert_eq!(back.excluded.len(), 1);
+    build_plan(&back.result, &back.selection, Action::Trash, false).unwrap();
+
+    // Edited in a spreadsheet (semicolons, a ticked keeper, a vanished file): still safe.
+    let semi: String = csv
+        .lines()
+        .map(|l| {
+            let f = parse_csv(l, ',').remove(0);
+            f.iter()
+                .map(|x| if x.contains(';') || x.contains('"') { format!("\"{}\"", x.replace('"', "\"\"")) } else { x.clone() })
+                .collect::<Vec<_>>()
+                .join(";")
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        .replace(";false;false;false", ";false;true;false");
+    let gone = r.files.iter().find(|f| f.path.to_string_lossy().contains("copy 2/c.bin")).unwrap().path.clone();
+    fs::remove_file(&gone).unwrap();
+    let mut ed = from_csv(&semi, "edited").unwrap();
+    ed.refresh();
+    for (gi, g) in ed.result.groups.iter().enumerate() {
+        assert!(!ed.selection.marked[ed.selection.keeper[gi]], "a keeper is never selected");
+        assert!(g.members.iter().any(|&m| !ed.selection.marked[m]));
+    }
+    build_plan(&ed.result, &ed.selection, Action::Trash, false).unwrap();
+
+    // Minimal hand-written CSV.
+    let k = d.join("keep/a.bin");
+    let c = d.join("copy 1/a.bin");
+    let mini =
+        format!("group,path,size\n1,\"{}\",9000\n1,\"{}\",9000\n", k.display().to_string().replace('"', "\"\""), c.display().to_string().replace('"', "\"\""));
+    let m = from_csv(&mini, "mini").unwrap();
+    assert_eq!(m.result.groups.len(), 1);
+    assert_eq!(m.selection.marked_count(), 1);
+    assert!(from_csv("name,size\nx,1\n", "bad").is_err());
+}

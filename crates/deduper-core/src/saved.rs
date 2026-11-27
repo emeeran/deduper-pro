@@ -210,6 +210,12 @@ impl SavedReview {
 /// recommended selection.
 pub fn load(path: &Path) -> Result<SavedReview, String> {
     let txt = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let is_csv =
+        path.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")) || txt.trim_start_matches('\u{feff}').to_ascii_lowercase().starts_with("group");
+    if is_csv {
+        let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+        return crate::report::from_csv(&txt, &title);
+    }
     let v: serde_json::Value = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper file: {}", e))?;
     if v.get("format").and_then(|f| f.as_str()) == Some(FORMAT) {
         let rev: SavedReview = serde_json::from_value(v).map_err(|e| format!("damaged saved review: {}", e))?;

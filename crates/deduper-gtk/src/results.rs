@@ -829,8 +829,8 @@ fn jump_group(ui: &Rc<Ui>, view: &gtk::Widget, grid: Option<&gtk::SingleSelectio
 fn export_button(app: &Rc<App>) -> gtk::MenuButton {
     let mb = gtk::MenuButton::new();
     mb.set_icon_name("document-save-as-symbolic");
-    mb.set_tooltip_text(Some("Export the results"));
-    mb.update_property(&[gtk::accessible::Property::Label("Export")]);
+    mb.set_tooltip_text(Some("Export or import the results (CSV, HTML, JSON)"));
+    mb.update_property(&[gtk::accessible::Property::Label("Export or Import")]);
     let pop = gtk::Popover::new();
     let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
     for (label, ext) in [("Export as CSV…", "csv"), ("Export as HTML report…", "html"), ("Export as JSON…", "json")] {
@@ -856,16 +856,52 @@ fn export_button(app: &Rc<App>) -> gtk::MenuButton {
         });
         b.append(&btn);
     }
+    b.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let imp = gtk::Button::with_label("Import from CSV…");
+    imp.add_css_class("flat");
+    imp.set_tooltip_text(Some("Open results from a CSV exported by Deduper (and maybe edited in a spreadsheet)"));
+    if let Some(l) = imp.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(0.0);
+    }
+    {
+        let app = app.clone();
+        let pop2 = pop.clone();
+        imp.connect_clicked(move |_| {
+            pop2.popdown();
+            import_csv_dialog(&app);
+        });
+    }
+    b.append(&imp);
     pop.set_child(Some(&b));
     mb.set_popover(Some(&pop));
     mb
+}
+
+/// "Import from CSV…": pick a CSV and open it as results.
+pub fn import_csv_dialog(app: &Rc<App>) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("CSV files"));
+    filter.add_pattern("*.csv");
+    filter.add_pattern("*.CSV");
+    filter.add_mime_type("text/csv");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let dlg = gtk::FileDialog::builder().title("Import results from CSV").modal(true).filters(&filters).build();
+    let app2 = app.clone();
+    dlg.open(Some(&app.window), gio::Cancellable::NONE, move |res| {
+        if let Ok(f) = res {
+            if let Some(p) = f.path() {
+                open_saved(&app2, p);
+            }
+        }
+    });
 }
 
 pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
     let s = app.state.borrow();
     let Some(r) = s.result.clone() else { return };
     let txt = match ext {
-        "csv" => deduper_core::report::to_csv(&r, Some(&s.sel)),
+        "csv" => deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded),
         "html" => deduper_core::report::to_html(&r, Some(&s.sel)),
         _ => serde_json::to_string_pretty(&*r).unwrap_or_default(),
     };
@@ -1045,8 +1081,10 @@ pub fn open_saved(app: &Rc<App>, path: PathBuf) {
 /// "Open Saved Results…": pick a file.
 pub fn open_saved_dialog(app: &Rc<App>) {
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Deduper results (JSON)"));
+    filter.set_name(Some("Deduper results (JSON or CSV)"));
     filter.add_pattern("*.json");
+    filter.add_pattern("*.csv");
+    filter.add_pattern("*.CSV");
     let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
     let mut b = gtk::FileDialog::builder().title("Open saved results").modal(true).filters(&filters);

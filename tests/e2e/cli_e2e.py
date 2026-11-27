@@ -520,6 +520,33 @@ def test_apply_a_review_saved_in_the_app():
     p = sh("apply", path, "--action", "trash", "--execute")
     assert "Nothing to do" in p.stdout and "are gone" in p.stderr, (p.stdout, p.stderr)
 
+def test_apply_an_edited_csv_export():
+    """CSV export, edited in a spreadsheet (one group unticked, saved with semicolons), then applied."""
+    import csv, io
+    fresh()
+    p = sh("scan", LIB, "--mode", "exact", "--ref", f"{LIB}/Protected", "--format", "csv", "--no-cache")
+    rows = list(csv.DictReader(io.StringIO(p.stdout)))
+    assert rows and {"keeper", "selected", "excluded"} <= set(rows[0]), rows[:1]
+    sel_groups = sorted({r["group"] for r in rows if r["selected"] == "true"})
+    assert len(sel_groups) >= 2, sel_groups
+    for r in rows:
+        assert not (r["keeper"] == "true" and r["selected"] == "true"), r
+        if r["group"] == sel_groups[0]:
+            r["selected"] = "false"
+    out = io.StringIO()
+    w = csv.DictWriter(out, fieldnames=list(rows[0]), delimiter=";")
+    w.writeheader(); w.writerows(rows)
+    path = os.path.join(HOME, "edited.csv")
+    os.makedirs(HOME, exist_ok=True)
+    open(path, "w").write(out.getvalue())
+    before = snapshot(LIB)
+    sh("apply", path, "--action", "trash", "--execute", check=0)
+    after = snapshot(LIB)
+    gone = {k for k in before if k not in after}
+    want = {rel(r["path"]) for r in rows if r["selected"] == "true"}
+    assert want and gone == want, (gone, want)
+    assert not any(rel(r["path"]) in gone for r in rows if r["group"] == sel_groups[0]), "unticked group was touched"
+
 # ---------------------------------------------------------------- runner
 
 def main():
