@@ -26,6 +26,9 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Tue Dec 01 2026 Deduper contributors - 0.2.5-1
+- Foldable groups; Fix Duplicates no longer freezes the window on large or slow selections.
+
 * Fri Nov 27 2026 Deduper contributors - 0.2.4-1
 - CSV export that keeps the selection, CSV import, and a built-in User Manual.
 

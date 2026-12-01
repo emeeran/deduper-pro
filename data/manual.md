@@ -65,6 +65,7 @@ Step 3 shows how much space can be freed and every group of duplicates.
 - The checkbox selects a file for the clean-up. Space toggles the highlighted file.
 - **All types** filters by type, and **Filter by path** shows only groups with a matching path.
 - **J** and **K** (or N and P) jump to the next and previous group.
+- **Fold a group** with the arrow at the start of its header, or press **Left** on any of its rows (**Right** unfolds it). A folded group shows only its header, with how many of its files are selected. The **Collapse All Groups** button in the toolbar folds or unfolds every group. Folded groups keep their selection and are still fixed with the rest; they are also left out of the thumbnail view until you unfold them.
 - The **thumbnail view** button shows photos and videos as a grid of pictures, which is often the quickest way to judge similar photos.
 
 ## Preview and comparing
@@ -109,6 +110,8 @@ Choose what happens to the selected files in the bottom bar, then press **Fix Du
 - **Replace with copy-on-write clones**: on btrfs, XFS and bcachefs, each copy shares the kept file's disk blocks but stays a separate file you can edit.
 
 Before anything happens, a confirmation shows what will be done, the free space on each drive and any warnings (for example, files with other hardlinks, or snapshots that keep the space in use). Every file is checked again just before it is touched: anything that changed since the scan is skipped. Similar files can only be moved or trashed, never deleted or replaced by links.
+
+While Deduper checks the selection and while it works, a spinner turns in the bottom bar and the window stays usable; with many files, or files on a slow or network drive, this can take a while. Large files moved to another drive are copied and verified one by one, so the count advances file by file.
 
 # Undo and History
 
@@ -193,6 +196,7 @@ The `deduper` command does everything the app does, for scripts and servers. It 
 
 - **Ctrl+N** new scan, **Ctrl+Enter** start the scan, **Ctrl+H** History
 - **Space** select or unselect the highlighted file, **J / K** next or previous group
+- **Left / Right** fold or unfold the highlighted group
 - **Menu key** or **Shift+F10** the group menu (exclude, compare)
 - **Ctrl+E** compare the group side by side, **Ctrl+F** filter by path
 - **Ctrl+A** auto select, **Ctrl+Shift+A** select none, **Delete** fix duplicates

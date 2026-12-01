@@ -24,6 +24,11 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.5
+
+- **Foldable groups**: the arrow at the start of each group header folds it to one line (showing how many of its files are selected); Left and Right fold or unfold the highlighted group, and *Collapse All Groups* in the toolbar folds or unfolds them all. Folding never changes the selection.
+- **No more freeze on Fix Duplicates**: the selected files used to be checked on the window's own thread (two disk look-ups per file, so thousands of files or a slow or network drive stalled the window before the confirmation appeared). The checks now run in the background with a spinner in the bottom bar, free space is looked up once per drive, and Tidy up's Undo also runs in the background.
+
 ## New in 0.2.4
 
 - **CSV export and import**: *Export or Import* in the results toolbar saves the results as CSV with a `keeper`, `selected` and `excluded` column for every file, alongside the checksums and media details. Edit the sheet (any spreadsheet; comma, semicolon or tab separated) and *Import from CSV…* brings it back as a review. The import keeps the same safety rules as the app: a keeper is never selected, every group keeps at least one copy, protected files stay unselected, and each file is re-checked against the disk (gone files leave their group, changed files are unselected). A hand-written sheet needs only `group`, `path` and `size` columns. `deduper scan --format csv` writes the same columns with the recommended selection, and `deduper apply results.csv --action trash --execute` acts on an edited sheet.
@@ -112,7 +117,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.4_amd64.deb
+sudo apt install ./deduper_0.2.5_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
@@ -149,7 +154,7 @@ make e2e    # everything: core tests, CLI end-to-end, desktop app end-to-end
 ```
 
 - `tests/e2e/cli_e2e.py` (32 tests): builds a media library with `scripts/make-fixtures.sh` (exact copies, resized and converted photos, MP3 re-encodes of a FLAC, a re-encoded video, edited text, two EPUB editions, a hardlink, a symlink, a protected folder), then runs the real binary for every scan mode and action and checks the disk: dry runs change nothing, move/trash/hardlink undo restores the library byte for byte, files edited after the scan are skipped, a missing keeper keeps its copy, similar files cannot be deleted, cache and cold scans agree, a library on a second drive gets its own dupes-found (needs root to mount a tmpfs, or `DEDUPER_E2E_VOL`),, `empty-old` deletes only copies whose keeper is intact, and the 0.2.1 features: new formats (MOBI, CBZ, RAW+JPEG, AVIF, similar names), duplicate folders, tidy and undo, restore from a manifest without the journal, CSV, the config file, the cache commands, completions, a simulated crash mid-batch, clones on file systems without support, and a cloud drive (a local-type rclone remote standing in for Google Drive): same groups as a local scan, only on-drive moves allowed, protected folders untouched, undo restores the drive; a review saved in the app is applied with its selection and excluded group, and an exported CSV edited in a spreadsheet is applied as edited.
-- `tests/e2e/gui_e2e.py` (84 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty), Tidy up, Preferences, duplicate folders, the welcome tour, a cloud drive end to end (Add Cloud Drive, scan, on-drive move, undo, History), hiding the sidebar (remembered), excluding a group from its menu, saving the review then reopening it from History, the User Manual (menu position, F1, search), and exporting to CSV then importing an edited copy. Screenshots of each step land in `$E2E_SHOTS`.
+- `tests/e2e/gui_e2e.py` (90 checks): starts the desktop app under Xvfb and drives it through the accessibility tree like a user: picks Deep scan, scans, checks the headline numbers, tries to tick every copy in a group (refused), selects similar groups, previews, fixes, confirms, undoes from the toast, checks History, confirms a permanent delete of similar files is refused, then restarts to check the 30-day empty prompt (snooze, then empty), Tidy up, Preferences, duplicate folders, the welcome tour, a cloud drive end to end (Add Cloud Drive, scan, on-drive move, undo, History), hiding the sidebar (remembered), excluding a group from its menu, saving the review then reopening it from History, the User Manual (menu position, F1, search), exporting to CSV then importing an edited copy, and folding groups. Screenshots of each step land in `$E2E_SHOTS`.
   Needs `xvfb xdotool imagemagick at-spi2-core python3-pyatspi`.
 
 ## CLI

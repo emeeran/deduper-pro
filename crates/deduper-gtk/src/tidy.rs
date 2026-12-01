@@ -246,11 +246,22 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
                         let app2 = app.clone();
                         let run_find2 = run_find.clone();
                         t.connect_button_clicked(move |_| {
-                            match Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| exec::undo(&mut j, id).map_err(|e| e.to_string())) {
-                                Ok(u) => app2.toast(&format!("Restored {} items.", u.restored)),
-                                Err(e) => app2.toast(&format!("Undo failed: {}", e)),
-                            }
-                            run_find2();
+                            // Undo in a worker thread, so a large tidy-up never freezes the window.
+                            let (tx, rx) = async_channel::bounded::<Result<exec::UndoReport, String>>(1);
+                            std::thread::spawn(move || {
+                                let _ = tx.send_blocking(
+                                    Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| exec::undo(&mut j, id).map_err(|e| e.to_string())),
+                                );
+                            });
+                            let (app3, run_find3) = (app2.clone(), run_find2.clone());
+                            glib::spawn_future_local(async move {
+                                match rx.recv().await {
+                                    Ok(Ok(u)) => app3.toast(&format!("Restored {} items.", u.restored)),
+                                    Ok(Err(e)) => app3.toast(&format!("Undo failed: {}", e)),
+                                    Err(_) => {}
+                                }
+                                run_find3();
+                            });
                         });
                         app.toasts.add_toast(t);
                     }

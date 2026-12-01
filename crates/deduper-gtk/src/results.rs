@@ -35,6 +35,8 @@ struct Ui {
     hero: gtk::Label,
     hero_sub: gtk::Label,
     fix_btn: gtk::Button,
+    /// Spins while a plan is prepared or carried out.
+    busy: gtk::Spinner,
     body_stack: gtk::Stack,
     preview: Preview,
     selection: gtk::SingleSelection,
@@ -129,8 +131,10 @@ impl Ui {
                 n += 1;
                 let start = rows.len() as u32;
                 rows.push(Row::Header(gi, n));
-                for &m in &g.members {
-                    rows.push(Row::File(gi, m));
+                if !s.folded.contains(&deduper_core::saved::group_key(g)) {
+                    for &m in &g.members {
+                        rows.push(Row::File(gi, m));
+                    }
                 }
                 ranges.insert(gi, (start, rows.len() as u32 - start));
                 shades.insert(gi, n % 2 == 1);
@@ -155,6 +159,66 @@ impl Ui {
             drop(rows);
             self.store.splice(start, n, &objs);
         }
+    }
+
+    /// Fold or unfold one group in place (the rest of the list and its scroll position stay put).
+    fn set_folded(&self, app: &App, g: usize, fold: bool) {
+        let key = {
+            let mut s = app.state.borrow_mut();
+            let Some(r) = s.result.clone() else { return };
+            let Some(grp) = r.groups.get(g) else { return };
+            let key = deduper_core::saved::group_key(grp);
+            if fold == s.folded.contains(&key) {
+                return;
+            }
+            if fold {
+                s.folded.insert(key);
+            } else {
+                s.folded.remove(&key);
+            }
+            key
+        };
+        let _ = key;
+        let Some(&(start, n)) = self.ranges.borrow().get(&g) else { return };
+        let mut new_rows = vec![self.rows.borrow()[start as usize]];
+        if !fold {
+            let s = app.state.borrow();
+            let Some(r) = &s.result else { return };
+            new_rows.extend(r.groups[g].members.iter().map(|&m| Row::File(g, m)));
+        }
+        let new_n = new_rows.len() as u32;
+        let objs: Vec<glib::BoxedAnyObject> = new_rows.iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
+        self.rows.borrow_mut().splice(start as usize..(start + n) as usize, new_rows);
+        {
+            let mut ranges = self.ranges.borrow_mut();
+            for v in ranges.values_mut() {
+                if v.0 > start {
+                    v.0 = v.0 + new_n - n;
+                }
+            }
+            ranges.insert(g, (start, new_n));
+        }
+        self.store.splice(start, n, &objs);
+        self.selection.set_selected(start);
+    }
+
+    fn is_folded(&self, app: &App, g: usize) -> bool {
+        let s = app.state.borrow();
+        s.result.as_ref().and_then(|r| r.groups.get(g)).is_some_and(|grp| s.folded.contains(&deduper_core::saved::group_key(grp)))
+    }
+
+    /// Fold every group (true) or unfold them all.
+    fn fold_all(&self, app: &App, fold: bool) {
+        {
+            let mut s = app.state.borrow_mut();
+            let keys: Vec<usize> = s.result.as_ref().map(|r| r.groups.iter().map(deduper_core::saved::group_key).collect()).unwrap_or_default();
+            if fold {
+                s.folded.extend(keys);
+            } else {
+                s.folded.clear();
+            }
+        }
+        self.rebuild(app);
     }
 
     fn refresh_all(&self) {
@@ -287,7 +351,12 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     dest_wrap.append(&dest_btn);
     action_bar.pack_start(&action_dd);
     action_bar.pack_start(&dest_wrap);
-    action_bar.set_center_widget(Some(&summary));
+    let busy = gtk::Spinner::new();
+    busy.set_visible(false);
+    let center = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    center.append(&busy);
+    center.append(&summary);
+    action_bar.set_center_widget(Some(&center));
     action_bar.pack_end(&fix_btn);
 
     // Preview pane.
@@ -301,6 +370,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         shade: RefCell::new(Default::default()),
         updating: Cell::new(false),
         summary: summary.clone(),
+        busy: busy.clone(),
         hero,
         hero_sub,
         fix_btn: fix_btn.clone(),
@@ -455,6 +525,28 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     views.append(&list_t);
     views.append(&grid_t);
     tools.append(&views);
+    let fold_btn = gtk::Button::from_icon_name("view-restore-symbolic");
+    fold_btn.set_tooltip_text(Some("Collapse all groups (Left and Right fold or unfold the highlighted group)"));
+    fold_btn.update_property(&[gtk::accessible::Property::Label("Collapse All Groups")]);
+    {
+        let (app, ui) = (app.clone(), ui.clone());
+        fold_btn.connect_clicked(move |b| {
+            let all_folded = {
+                let s = app.state.borrow();
+                s.result.as_ref().is_some_and(|r| !r.groups.is_empty() && r.groups.iter().all(|g| s.folded.contains(&deduper_core::saved::group_key(g))))
+            };
+            ui.fold_all(&app, !all_folded);
+            let (icon, label, tip) = if all_folded {
+                ("view-restore-symbolic", "Collapse All Groups", "Collapse all groups (Left and Right fold or unfold the highlighted group)")
+            } else {
+                ("view-fullscreen-symbolic", "Expand All Groups", "Expand all groups")
+            };
+            b.set_icon_name(icon);
+            b.set_tooltip_text(Some(tip));
+            b.update_property(&[gtk::accessible::Property::Label(label)]);
+        });
+    }
+    tools.append(&fold_btn);
     let save_btn = gtk::Button::from_icon_name("bookmark-new-symbolic");
     save_btn.set_tooltip_text(Some("Save for later (Ctrl+S): keep these results and your selection to finish another time"));
     save_btn.update_property(&[gtk::accessible::Property::Label("Save for Later")]);
@@ -807,13 +899,15 @@ fn jump_group(ui: &Rc<Ui>, view: &gtk::Widget, grid: Option<&gtk::SingleSelectio
     let cur = sel.selected();
     let cur = if cur == gtk::INVALID_LIST_POSITION { None } else { Some(cur) };
     let cur_g = cur.and_then(group_at);
+    // The first file of a group, or its header when the group is folded.
+    let land = |g: usize| (0..n).find(|&i| group_at(i) == Some(g) && is_file(i)).or_else(|| (0..n).find(|&i| group_at(i) == Some(g)));
     let target = if forward {
         let start = cur.map_or(0, |c| c + 1);
-        (start..n).find(|&i| (cur.is_none() || group_at(i) != cur_g) && is_file(i))
+        (start..n).find(|&i| cur.is_none() || group_at(i) != cur_g).and_then(group_at).and_then(land)
     } else {
         let start = cur.unwrap_or(0);
         let prev_g = (0..start).rev().map(group_at).find(|g| *g != cur_g).flatten();
-        prev_g.and_then(|pg| (0..n).find(|&i| group_at(i) == Some(pg) && is_file(i)))
+        prev_g.and_then(land)
     };
     let Some(t) = target else { return };
     let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
@@ -1130,6 +1224,21 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
             let badge = gtk::Label::new(None);
             b.append(&check);
             b.append(&badge);
+            // Group headers: fold or unfold the group.
+            let fold = gtk::Button::from_icon_name("pan-down-symbolic");
+            fold.add_css_class("flat");
+            fold.add_css_class("fold-btn");
+            fold.set_visible(false);
+            b.append(&fold);
+            {
+                let (app, ui, item_weak) = (app.clone(), ui.clone(), item.downgrade());
+                fold.connect_clicked(move |_| {
+                    let Some(item) = item_weak.upgrade() else { return };
+                    let Some(Row::Header(g, _)) = item.item().and_then(|o| row_of(&o)) else { return };
+                    let folded = ui.is_folded(&app, g);
+                    ui.set_folded(&app, g, !folded);
+                });
+            }
             item.set_child(Some(&b));
             add_group_menu_gestures(&app, &ui, &b, item);
             let app = app.clone();
@@ -1153,6 +1262,7 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
             let b = item.child().and_downcast::<gtk::Box>().unwrap();
             let check = b.first_child().and_downcast::<gtk::CheckButton>().unwrap();
             let badge = check.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let fold = b.last_child().and_downcast::<gtk::Button>().unwrap();
             let Some(row) = item.item().and_then(|o| row_of(&o)) else { return };
             let s = app.state.borrow();
             let Some(r) = &s.result else { return };
@@ -1161,13 +1271,20 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
                 badge.remove_css_class(c);
             }
             match row {
-                Row::Header(g, _) => {
+                Row::Header(g, n) => {
                     check.set_visible(false);
                     badge.set_text("");
+                    let folded = s.folded.contains(&deduper_core::saved::group_key(&r.groups[g]));
+                    fold.set_visible(true);
+                    fold.set_icon_name(if folded { "pan-end-symbolic" } else { "pan-down-symbolic" });
+                    let what = if folded { format!("Expand Group {}", n) } else { format!("Collapse Group {}", n) };
+                    fold.set_tooltip_text(Some(&what));
+                    fold.update_property(&[gtk::accessible::Property::Label(&what)]);
                     shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
                 }
                 Row::File(g, f) => {
                     let file = &r.files[f];
+                    fold.set_visible(false);
                     check.set_visible(true);
                     check.set_active(s.sel.marked[f]);
                     // Screen readers (and the end-to-end tests) find each checkbox by its file path.
@@ -1261,6 +1378,17 @@ fn install_space_toggle(app: &Rc<App>, ui: &Rc<Ui>) {
                 return glib::Propagation::Stop;
             }
         }
+        // Left folds the highlighted group, Right unfolds it (like a tree).
+        if (keyval == gtk::gdk::Key::Left || keyval == gtk::gdk::Key::Right) && mods.is_empty() && app2.stack.visible_child_name().as_deref() == Some("results")
+        {
+            let typing = gtk::prelude::GtkWindowExt::focus(&app2.window).is_some_and(|w| w.is::<gtk::Text>());
+            if !typing {
+                if let Some(Row::File(g, _) | Row::Header(g, _)) = ui2.selection.selected_item().and_then(|o| row_of(&o)) {
+                    ui2.set_folded(&app2, g, keyval == gtk::gdk::Key::Left);
+                    return glib::Propagation::Stop;
+                }
+            }
+        }
         if keyval != gtk::gdk::Key::space || !mods.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -1346,6 +1474,10 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
                     let grp = &r.groups[g];
                     let text = match which {
                         0 if is_excluded(&s, r, g) => format!("Group {} · {} files · {} · excluded from selection", n, grp.members.len(), grp.category.label()),
+                        0 if s.folded.contains(&deduper_core::saved::group_key(grp)) => {
+                            let marked = grp.members.iter().filter(|&&m| s.sel.marked[m]).count();
+                            format!("Group {} · {} files · {} · {} selected", n, grp.members.len(), grp.category.label(), marked)
+                        }
                         0 => format!("Group {} · {} files · {}", n, grp.members.len(), grp.category.label()),
                         2 => {
                             let max = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
@@ -1964,22 +2096,78 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
     dialog.present(Some(&app.window));
 }
 
+/// Everything the confirmation needs, worked out away from the UI thread.
+struct Prepared {
+    plan: Plan,
+    /// For a permanent delete: the same files moved to the staging folder first (15 s undo).
+    staged: Option<Plan>,
+    /// (mount point, free bytes, bytes this plan touches there)
+    drives: Vec<(PathBuf, u64, u64)>,
+}
+
+fn prepare(r: &ScanResult, sel: &Selection, action: Action) -> Result<Prepared, String> {
+    let plan = build_plan(r, sel, action, false)?;
+    let staged = if plan.action == Action::Delete && !plan.ops.is_empty() {
+        build_plan(r, sel, Action::MoveTo(deduper_core::paths::staging_dir()), false).ok().filter(|p| p.ops.len() == plan.ops.len()).map(|mut p| {
+            // Keep only the files the delete plan approved.
+            let ok: HashSet<usize> = plan.ops.iter().map(|o| o.file).collect();
+            p.ops.retain(|o| ok.contains(&o.file));
+            p
+        })
+    } else {
+        None
+    };
+    // Free space per drive, from the device ids the scan recorded (one look-up per drive).
+    let mut drives: Vec<(u64, PathBuf, u64)> = Vec::new();
+    if !deduper_core::cloud::is_cloud_plan(&plan) {
+        for op in &plan.ops {
+            let dev = r.files[op.file].dev;
+            match drives.iter_mut().find(|d| d.0 == dev) {
+                Some(d) => d.2 += op.size,
+                None => drives.push((dev, deduper_core::paths::mount_root(&op.src), op.size)),
+            }
+        }
+    }
+    let drives = drives.into_iter().filter_map(|(_, root, bytes)| deduper_core::paths::free_space(&root).map(|(free, _)| (root, free, bytes))).collect();
+    Ok(Prepared { plan, staged, drives })
+}
+
+/// The Fix button: checks and plans in a worker thread (thousands of files on a slow or network
+/// drive would otherwise freeze the window), then asks for confirmation.
 fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
     let action = app.action();
-    let plan = {
+    let (r, sel) = {
         let s = app.state.borrow();
         let Some(r) = &s.result else { return };
-        build_plan(r, &s.sel, action.clone(), false)
+        ((**r).clone(), s.sel.clone())
     };
-    let plan = match plan {
-        Ok(p) => p,
-        Err(e) => {
-            let d = adw::AlertDialog::new(Some("Can't do that safely"), Some(&e));
-            d.add_response("ok", "OK");
-            d.present(Some(&app.window));
-            return;
+    ui.fix_btn.set_sensitive(false);
+    ui.busy.set_visible(true);
+    ui.busy.start();
+    ui.summary.set_text("Checking the selected files…");
+    let (tx, rx) = async_channel::bounded::<Result<Prepared, String>>(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(prepare(&r, &sel, action));
+    });
+    let (app, ui) = (app.clone(), ui.clone());
+    glib::spawn_future_local(async move {
+        let Ok(res) = rx.recv().await else { return };
+        ui.busy.stop();
+        ui.busy.set_visible(false);
+        ui.update_summary(&app);
+        match res {
+            Ok(p) => show_confirm(&app, &ui, p),
+            Err(e) => {
+                let d = adw::AlertDialog::new(Some("Can't do that safely"), Some(&e));
+                d.add_response("ok", "OK");
+                d.present(Some(&app.window));
+            }
         }
-    };
+    });
+}
+
+fn show_confirm(app: &Rc<App>, ui: &Rc<Ui>, prepared: Prepared) {
+    let Prepared { plan, staged, drives } = prepared;
     if plan.ops.is_empty() {
         app.toast("Nothing to do: select the copies you want removed.");
         return;
@@ -2037,16 +2225,9 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         list.append(&entry);
     }
     // Free space on each affected drive, and what this action does to it.
-    let mut drives: Vec<(u64, PathBuf, u64)> = Vec::new();
-    for op in plan.ops.iter().filter(|_| !cloud_plan) {
-        let dev = deduper_core::paths::device_of(&op.src).unwrap_or(0);
-        match drives.iter_mut().find(|d| d.0 == dev) {
-            Some(d) => d.2 += op.size,
-            None => drives.push((dev, deduper_core::paths::mount_root(&op.src), op.size)),
-        }
-    }
-    for (_, root, bytes) in &drives {
-        if let Some((free, _)) = deduper_core::paths::free_space(root) {
+    for (i, (root, free, bytes)) in drives.iter().enumerate() {
+        {
+            let free = *free;
             let effect = match plan.action {
                 Action::MoveTo(_) => "space comes back when dupes-found is emptied".to_string(),
                 Action::Trash => "space comes back when the Trash is emptied".to_string(),
@@ -2057,7 +2238,7 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
             l.set_wrap(true);
             l.add_css_class("caption");
             l.add_css_class("dim-label");
-            if list.first_child().is_some() && drives.first().map(|d| &d.1) == Some(root) {
+            if list.first_child().is_some() && i == 0 {
                 l.set_margin_top(8);
             }
             list.append(&l);
@@ -2091,25 +2272,18 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
         }
         if plan.action == Action::Delete {
             // Stage first (an atomic move to a hidden folder), delete for good after 15 seconds.
-            let staged = {
-                let s = app2.state.borrow();
-                let Some(r) = &s.result else { return };
-                build_plan(r, &s.sel, Action::MoveTo(deduper_core::paths::staging_dir()), false)
-            };
-            match staged {
-                Ok(mut p) if p.ops.len() == plan.ops.len() => {
-                    // Keep only the files the delete plan approved.
-                    let ok: HashSet<usize> = plan.ops.iter().map(|o| o.file).collect();
-                    p.ops.retain(|o| ok.contains(&o.file));
-                    run_plan_inner(&app2, &ui2, p, true);
-                }
-                _ => run_plan(&app2, &ui2, plan.clone()),
+            match &staged {
+                Some(p) => run_plan_inner(&app2, &ui2, p.clone(), true),
+                None => run_plan(&app2, &ui2, plan.clone()),
             }
         } else {
             run_plan(&app2, &ui2, plan.clone());
         }
     });
     d.present(Some(&app.window));
+    if needs_typing {
+        entry.grab_focus();
+    }
 }
 
 fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
@@ -2120,6 +2294,8 @@ fn run_plan(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan) {
 /// toast closes without Undo.
 fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
     ui.fix_btn.set_sensitive(false);
+    ui.busy.set_visible(true);
+    ui.busy.start();
     ui.summary.set_text("Working…");
     let (tx, rx) = async_channel::bounded::<Result<exec::ExecReport, String>>(1);
     let (ptx, prx) = async_channel::bounded::<(usize, usize)>(16);
@@ -2150,6 +2326,8 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
         let Ok(res) = rx.recv().await else { return };
+        ui.busy.stop();
+        ui.busy.set_visible(false);
         match res {
             Err(e) => {
                 let d = adw::AlertDialog::new(Some("Nothing was changed"), Some(&format!("The action could not start: {}", e)));

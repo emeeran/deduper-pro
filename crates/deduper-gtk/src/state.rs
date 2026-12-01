@@ -107,6 +107,8 @@ pub struct State {
     pub sidebar_hidden: bool,
     /// Groups left out of selection (by deduper_core::saved::group_key).
     pub excluded: HashSet<usize>,
+    /// Groups folded in the results list (by deduper_core::saved::group_key).
+    pub folded: HashSet<usize>,
     /// The saved review these results came from (Save for Later writes back to it).
     pub saved_from: Option<PathBuf>,
 }
@@ -223,6 +225,7 @@ impl App {
                 saved_roots: None,
                 sidebar_hidden: false,
                 excluded: HashSet::new(),
+                folded: HashSet::new(),
                 saved_from: None,
             }),
             hooks: Hooks::default(),
@@ -524,6 +527,7 @@ impl App {
             let sel = deduper_core::rules::auto_select(&r, &s.rules, s.include_similar);
             s.sel = sel;
             s.excluded.clear();
+            s.folded.clear();
             s.saved_from = None;
             s.result = Some(Rc::new(r));
             s.filter = None;
@@ -547,6 +551,7 @@ impl App {
             s.removed.clear();
             s.sel = rev.selection;
             s.excluded = rev.excluded.into_iter().collect();
+            s.folded.clear();
             s.include_similar = rev.include_similar;
             s.result = Some(Rc::new(rev.result));
             s.filter = None;

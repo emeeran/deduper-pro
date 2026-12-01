@@ -226,7 +226,12 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
         if shared > 0 {
             warnings.push(format!("{} of these files have other hardlinks outside this scan; removing them frees no space until every link is gone.", shared));
         }
-        let mut snap_fs: Vec<&'static str> = ops.iter().filter_map(|o| crate::paths::snapshot_fs(&o.src)).collect();
+        // One statfs per drive, not per file: on a slow or network drive a per-file call adds up.
+        let mut by_dev: std::collections::HashMap<u64, &Path> = std::collections::HashMap::new();
+        for o in &ops {
+            by_dev.entry(r.files[o.file].dev).or_insert(&o.src);
+        }
+        let mut snap_fs: Vec<&'static str> = by_dev.values().filter_map(|p| crate::paths::snapshot_fs(p)).collect();
         snap_fs.sort();
         snap_fs.dedup();
         if !snap_fs.is_empty() {

@@ -28,6 +28,7 @@ const CSS: &str = r#"
 .group-b { background-color: transparent; }
 .group-header { font-weight: 700; }
 .keeper-badge { color: @success_color; font-weight: 700; font-size: 0.85em; }
+.fold-btn { min-height: 18px; min-width: 18px; padding: 0 2px; margin: -4px 0; }
 .protected-badge { color: @warning_color; font-weight: 700; font-size: 0.85em; }
 .similar-badge { color: @accent_color; font-weight: 700; font-size: 0.85em; }
 .preview-frame { background-color: alpha(@window_fg_color, 0.04); border-radius: 12px; }
