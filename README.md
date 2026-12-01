@@ -196,7 +196,7 @@ po/                   translation template
 scripts/              packaging, fixtures, benchmark and evaluation helpers
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how a scan flows through the code and [CONTRIBUTING.md](CONTRIBUTING.md) to help.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how a scan flows through the code and [CONTRIBUTING.md](CONTRIBUTING.md) to help. [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) is the full technical reference, and [docs/USER_MANUAL.md](docs/USER_MANUAL.md) is the simple printable user guide.
 
 ## Privacy
 
