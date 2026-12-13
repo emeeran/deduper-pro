@@ -22,6 +22,7 @@
   <url type="homepage">https://github.com/emeeran/deduper-pro</url>
   <url type="bugtracker">https://github.com/emeeran/deduper-pro/issues</url>
   <releases>
+    <release version="0.2.6" date="2026-12-13"><description><p>Fix Duplicates is 10 to 15 times faster on large selections. Mirrored and rotated copies of photos are found. Photos and documents are grouped only when they match directly, so unrelated files no longer end up together, and a long PDF now matches its text or EPUB version.</p></description></release>
     <release version="0.2.5" date="2026-12-01"><description><p>Groups in the results can be folded. Pressing Fix Duplicates no longer freezes the window: the selected files are checked in the background.</p></description></release>
     <release version="0.2.4" date="2026-11-27"><description><p>Export results to CSV with your selection, keepers and excluded groups, edit them in a spreadsheet, and import them back. A full User Manual is built in (Help menu or F1).</p></description></release>
     <release version="0.2.3" date="2026-11-27"><description><p>The sidebar can be hidden. Right-click a group to exclude it from selection. Save results with your selection to finish and act on them later.</p></description></release>

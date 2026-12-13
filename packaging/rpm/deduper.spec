@@ -26,6 +26,9 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Sun Dec 13 2026 Deduper contributors - 0.2.6-1
+- Fix Duplicates 10-15x faster; mirrored and rotated photo copies; fewer wrong photo and document matches; long PDFs match their text and EPUB versions.
+
 * Tue Dec 01 2026 Deduper contributors - 0.2.5-1
 - Foldable groups; Fix Duplicates no longer freezes the window on large or slow selections.
 
