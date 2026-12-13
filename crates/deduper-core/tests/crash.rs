@@ -214,3 +214,37 @@ fn cancel_leaves_no_pending_rows() {
     assert_eq!(states.get("done"), Some(&3), "{:?}", states);
     assert_eq!(states.get("pending"), None, "{:?}", states);
 }
+
+#[test]
+fn trash_reservations_of_skipped_and_cancelled_files_are_released() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    make_library(dir, 8);
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    let roots = ["a", "b"].iter().map(|s| Root { path: dir.join("lib").join(s), reference: false }).collect();
+    let opts = ScanOptions { roots, cache_path: None, min_size: 1, modes: Modes::default(), ..Default::default() };
+    let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
+    let sel = auto_select(&r, &default_rules(), false);
+    let plan = build_plan(&r, &sel, Action::Trash, false).unwrap();
+    // One file changes after the scan (it must be skipped), and the run is cancelled after the
+    // fifth op.
+    fs::write(&plan.ops[1].src, b"edited since the scan").unwrap();
+    let mut j = Journal::open(&dir.join("journal.db")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let rep = execute(&plan, &mut j, &cancel, &|done, _| {
+        if done == 5 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    assert!(rep.cancelled);
+    assert_eq!(rep.done, 4);
+    assert_eq!(rep.skipped.len(), 1);
+    let count = |sub: &str| fs::read_dir(dir.join("data/Trash").join(sub)).unwrap().count();
+    assert_eq!(count("files"), 4);
+    assert_eq!(count("info"), 4, "a .trashinfo was left for a file that is not in the Trash");
+    let u = undo(&mut j, rep.batch_id).unwrap();
+    assert_eq!(u.restored, 4);
+    assert_eq!((count("files"), count("info")), (0, 0));
+}

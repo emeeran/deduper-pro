@@ -143,9 +143,15 @@ fn reconcile_pending(journal: &mut Journal, batch: i64, action: &str) -> anyhow:
                 (None, Some(d)) if Path::new(d).symlink_metadata().is_ok() => V::Done(None),
                 _ => V::Unknown,
             },
-            "trash" => match (&here, ino) {
-                (Some(_), _) => V::NotDone,
-                (None, Some(i)) => find_in_trash(&src, i as u64).map(|p| V::Done(Some(p))).unwrap_or(V::Unknown),
+            "trash" => match (&here, &dst, ino) {
+                (Some(_), d, _) => {
+                    if let Some(d) = d {
+                        release_orphan_info(&src, Path::new(d));
+                    }
+                    V::NotDone
+                }
+                (None, Some(d), _) if Path::new(d).symlink_metadata().is_ok() => V::Done(None),
+                (None, _, Some(i)) => find_in_trash(&src, i as u64).map(|p| V::Done(Some(p))).unwrap_or(V::Unknown),
                 _ => V::Unknown,
             },
             // Not undoable, but the history should count what was removed.
@@ -395,6 +401,36 @@ fn local_iso_time() -> String {
 
 /// Move a file to the trash; returns the path of the trashed file.
 pub fn trash_file(src: &Path) -> std::io::Result<PathBuf> {
+    let slot = reserve_trash(src)?;
+    fs::File::open(&slot.info)?.sync_all()?;
+    slot.fill(src)
+}
+
+/// A name taken in the Trash: its `.trashinfo` is written (not yet synced) and `dst` is where the
+/// file goes. The info file is the reservation, so names never collide.
+struct TrashSlot {
+    info: PathBuf,
+    dst: PathBuf,
+}
+
+impl TrashSlot {
+    /// Move the file in; on failure the reservation is released.
+    fn fill(self, src: &Path) -> std::io::Result<PathBuf> {
+        match fs::rename(src, &self.dst) {
+            Ok(()) => Ok(self.dst),
+            Err(e) => {
+                self.release();
+                Err(e)
+            }
+        }
+    }
+
+    fn release(self) {
+        let _ = fs::remove_file(&self.info);
+    }
+}
+
+fn reserve_trash(src: &Path) -> std::io::Result<TrashSlot> {
     let trash = trash_dir_for(src)?;
     let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let mut i = 0;
@@ -403,17 +439,46 @@ pub fn trash_file(src: &Path) -> std::io::Result<PathBuf> {
         let info = trash.join("info").join(format!("{}.trashinfo", candidate));
         match fs::OpenOptions::new().write(true).create_new(true).open(&info) {
             Ok(mut f) => {
-                writeln!(f, "[Trash Info]\nPath={}\nDeletionDate={}", url_encode_path(src), local_iso_time())?;
-                f.sync_all()?;
-                let dst = trash.join("files").join(&candidate);
-                if let Err(e) = fs::rename(src, &dst) {
+                if let Err(e) = writeln!(f, "[Trash Info]\nPath={}\nDeletionDate={}", url_encode_path(src), local_iso_time()) {
                     let _ = fs::remove_file(&info);
                     return Err(e);
                 }
-                return Ok(dst);
+                return Ok(TrashSlot { info, dst: trash.join("files").join(&candidate) });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => i += 1,
             Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Make freshly written `.trashinfo` files durable: one `syncfs` per Trash drive instead of an
+/// fsync per file (falls back to per-file fsync where syncfs fails).
+fn sync_trash_infos(slots: &[&TrashSlot]) {
+    use std::os::unix::io::AsRawFd;
+    let mut dirs: Vec<&Path> = slots.iter().filter_map(|s| s.info.parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let synced = fs::File::open(dir).map(|d| unsafe { libc::syncfs(d.as_raw_fd()) } == 0).unwrap_or(false);
+        if !synced {
+            for s in slots.iter().filter(|s| s.info.parent() == Some(dir)) {
+                if let Ok(f) = fs::File::open(&s.info) {
+                    let _ = f.sync_all();
+                }
+            }
+        }
+    }
+}
+
+/// Remove the `.trashinfo` reserved for `src` at `dst` when the file never got there.
+fn release_orphan_info(src: &Path, dst: &Path) {
+    if dst.symlink_metadata().is_ok() {
+        return;
+    }
+    if let Some(info) = trash_info_for(dst) {
+        let ours = fs::read_to_string(&info).map(|t| t.lines().any(|l| l == format!("Path={}", url_encode_path(src)))).unwrap_or(false);
+        if ours {
+            let _ = fs::remove_file(info);
         }
     }
 }
@@ -497,6 +562,17 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     let mut start = 0;
     while start < plan.ops.len() && !rep.cancelled {
         let end = (start + CHUNK).min(plan.ops.len());
+        // Trash: take every name and write every .trashinfo of the chunk first, then sync them once,
+        // before the journal rows (which carry the destinations) and before any file moves.
+        let mut slots: Vec<Option<std::io::Result<TrashSlot>>> = (start..end).map(|_| None).collect();
+        if plan.action == Action::Trash {
+            for (k, op) in plan.ops[start..end].iter().enumerate() {
+                if !cancel.load(Ordering::Relaxed) && unchanged(op).is_ok() {
+                    slots[k] = Some(reserve_trash(&op.src));
+                }
+            }
+            sync_trash_infos(&slots.iter().filter_map(|s| s.as_ref().and_then(|r| r.as_ref().ok())).collect::<Vec<_>>());
+        }
         {
             let tx = journal.conn.transaction()?;
             {
@@ -504,11 +580,15 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     "INSERT INTO op(batch, seq, src, dst, keeper, size, mtime, mode, state, exact, ino) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'pending',?9,?10)",
                 )?;
                 for (seq, op) in plan.ops.iter().enumerate().take(end).skip(start) {
+                    let dst = match &slots[seq - start] {
+                        Some(Ok(slot)) => Some(&slot.dst),
+                        _ => op.dst.as_ref(),
+                    };
                     st.execute(params![
                         batch_id,
                         seq as i64,
                         op.src.to_string_lossy(),
-                        op.dst.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                        dst.map(|p| p.to_string_lossy().into_owned()),
                         op.keeper.to_string_lossy(),
                         op.size as i64,
                         op.mtime_ns,
@@ -554,7 +634,12 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     let dst = op.dst.clone().unwrap();
                     move_file(&op.src, &dst).map(|_| Some(dst))
                 }
-                Action::Trash => trash_file(&op.src).map(Some),
+                Action::Trash => match slots[seq - start].take() {
+                    Some(Ok(slot)) => slot.fill(&op.src).map(Some),
+                    Some(Err(e)) => Err(e),
+                    // Changed between reserving and now: re-checked above, so not reached.
+                    None => trash_file(&op.src).map(Some),
+                },
                 Action::Delete => fs::remove_file(&op.src).map(|_| None),
                 Action::Reflink => reflink_replace(&op.src, &op.keeper, op.mode, op.mtime_ns).map(|_| None),
                 Action::Hardlink | Action::Symlink => {
@@ -608,6 +693,10 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                 record_outcomes(journal, batch_id, &mut outcomes)?;
                 last_record = Instant::now();
             }
+        }
+        // Names reserved for files that were skipped or never reached.
+        for slot in slots.into_iter().flatten().flatten() {
+            slot.release();
         }
         record_outcomes(journal, batch_id, &mut outcomes)?;
         start = end;
