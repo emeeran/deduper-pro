@@ -256,7 +256,10 @@ Fingerprint:
 - **dHash**: 64-bit difference hash from a 9×8 grayscale image (horizontal neighbour comparison).
 - Both hashes again for the seven other orientations (`TURNS`: mirrored, rotated 90°/180°/270°,
   and the mirror image of each), so a copy turned or mirrored without an EXIF tag to undo it
-  still matches. The print is 136 bytes.
+  still matches.
+- **Detail hash**: 256-bit DCT hash from a 64×64 grayscale image (16×16 low-frequency block),
+  for all eight orientations. Checked last, it tells apart photos that only share a layout, such
+  as two filled-in copies of one printed form. The print is 392 bytes.
 - **Sharpness**: variance of a 3×3 Laplacian over a grayscale copy of at most 256 px. Higher is
   sharper; used to pick the best frame of a burst.
 - Media facts: pixel dimensions, lossless status by extension, capture time, metadata fields.
@@ -266,8 +269,9 @@ Clustering:
 - A BK-tree over 64-bit upright pHashes finds candidates within `thresholds.photo_phash`
   (Hamming), queried with each photo's upright pHash and its seven turned ones.
 - A pair links when the pHash distance is within the threshold **and** the dHash distance is
-  within `photo_dhash` (both in the same orientation) **and** the aspect ratios differ by no more
-  than 5% (width and height swapped for a quarter turn).
+  within `photo_dhash` **and** the detail-hash distance is within `photo_detail` (all in the same
+  orientation) **and** the aspect ratios differ by no more than 5% (width and height swapped for a
+  quarter turn).
 - A RAW and the JPEG/HEIC saved beside it (same folder, same stem, one RAW and one non-RAW) are
   explicitly blocked from linking: they are one shot, not duplicates.
 - Groups are stars, not chains (`hashing::star_clusters`): the photo with the most matches becomes
@@ -275,7 +279,10 @@ Clustering:
   centre, so a run of small differences can no longer join unrelated photos. The group score is
   `100 − max_phash_distance_to_centre × 100 / 64`.
 
-Defaults: `photo_phash = 6`, `photo_dhash = 10`.
+Defaults: `photo_phash = 6`, `photo_dhash = 10`, `photo_detail = 50` (of 256). Measured with
+`scripts/eval_photos.py` on 64 real photos × 14 edits, the detail check removed two thirds of the
+false pairs (402 → 135) at the cost of some cropped (17% → 6%) and framed (20% → 13%) copies;
+Loose (`70`) keeps more of those.
 
 ### 5.5 Music similarity (`similar/audio.rs`)
 
@@ -452,6 +459,7 @@ Key types:
 | --- | --- | --- |
 | `photo_phash` | 6 | Max pHash Hamming distance for photos. |
 | `photo_dhash` | 10 | Max dHash Hamming distance for photos. |
+| `photo_detail` | 50 | Max 256-bit detail-hash Hamming distance for photos. |
 | `audio_similarity` | 0.85 | Min acoustic similarity for music. |
 | `audio_duration_s` | 3.0 | Max duration difference for music. |
 | `video_duration_ratio` | 0.02 | Max relative duration difference for videos. |
@@ -463,9 +471,9 @@ The GUI's **Similarity** setting maps to:
 
 | Setting | Changes |
 | --- | --- |
-| Strict | `photo_phash=3`, `photo_dhash=6`, `audio_similarity=0.92`, `doc_jaccard=0.9`, `video_frames=9` |
+| Strict | `photo_phash=3`, `photo_dhash=6`, `photo_detail=40`, `audio_similarity=0.92`, `doc_jaccard=0.9`, `video_frames=9` |
 | Balanced | Defaults |
-| Loose | `photo_phash=10`, `photo_dhash=14`, `audio_similarity=0.75`, `doc_jaccard=0.7`, `video_frames=7` |
+| Loose | `photo_phash=10`, `photo_dhash=14`, `photo_detail=70`, `audio_similarity=0.75`, `doc_jaccard=0.7`, `video_frames=7` |
 
 ### Serialized reports
 
@@ -826,7 +834,7 @@ Cache kinds:
 - The key includes `device`, `inode`, `size`, `mtime` and `ctime`. A changed file therefore gets a
   new key and a stale row can never be served.
 - Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `PHOTO_VERSION`
-  (`4`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
+  (`5`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
   matches the fingerprint that changed meaning (`ALGO_VERSION` re-analyzes everything), as
   `CONTRIBUTING.md` requires.
 - `preload` loads every cached row for the scanned files in one pass.

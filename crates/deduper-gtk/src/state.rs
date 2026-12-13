@@ -426,8 +426,24 @@ impl App {
             o.include_hidden = s.include_hidden;
             s.mode.options(&mut o);
             o.thresholds = match s.strictness {
-                0 => Thresholds { photo_phash: 3, photo_dhash: 6, audio_similarity: 0.92, doc_jaccard: 0.9, video_frames: 9, ..Default::default() },
-                2 => Thresholds { photo_phash: 10, photo_dhash: 14, audio_similarity: 0.75, doc_jaccard: 0.7, video_frames: 7, ..Default::default() },
+                0 => Thresholds {
+                    photo_phash: 3,
+                    photo_dhash: 6,
+                    photo_detail: 40,
+                    audio_similarity: 0.92,
+                    doc_jaccard: 0.9,
+                    video_frames: 9,
+                    ..Default::default()
+                },
+                2 => Thresholds {
+                    photo_phash: 10,
+                    photo_dhash: 14,
+                    photo_detail: 70,
+                    audio_similarity: 0.75,
+                    doc_jaccard: 0.7,
+                    video_frames: 7,
+                    ..Default::default()
+                },
                 _ => Thresholds::default(),
             };
             // Never scan the dupes-found folder itself.

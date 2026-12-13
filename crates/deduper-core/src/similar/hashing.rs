@@ -44,6 +44,49 @@ pub fn phash_32(gray: &[u8]) -> u64 {
     h
 }
 
+/// 256-bit DCT perceptual hash from a 64x64 grayscale image (row-major, 4096 bytes): the 16x16
+/// low-frequency block, bits set above the median of its AC coefficients. Finer than `phash_32`,
+/// so it tells apart pictures that share a layout (two filled-in copies of one form).
+pub fn phash_256(gray: &[u8]) -> [u64; 4] {
+    debug_assert_eq!(gray.len(), 4096);
+    const N: usize = 64;
+    const K: usize = 16;
+    let mut cos = [[0f32; N]; K];
+    for (u, row) in cos.iter_mut().enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            *c = (((2 * x + 1) as f32 * u as f32 * std::f32::consts::PI) / (2.0 * N as f32)).cos();
+        }
+    }
+    let mut tmp = [[0f32; N]; K]; // tmp[u][y]
+    for u in 0..K {
+        for y in 0..N {
+            let row = &gray[y * N..(y + 1) * N];
+            tmp[u][y] = row.iter().zip(&cos[u]).map(|(&p, &c)| p as f32 * c).sum();
+        }
+    }
+    let mut coeffs = [0f32; K * K];
+    for v in 0..K {
+        for u in 0..K {
+            coeffs[v * K + u] = tmp[u].iter().zip(&cos[v]).map(|(&t, &c)| t * c).sum();
+        }
+    }
+    let mut ac: Vec<f32> = coeffs[1..].to_vec();
+    ac.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = ac[ac.len() / 2];
+    let mut h = [0u64; 4];
+    for (i, c) in coeffs.iter().enumerate() {
+        if *c > median {
+            h[i / 64] |= 1 << (i % 64);
+        }
+    }
+    h
+}
+
+/// Hamming distance between two 256-bit hashes.
+pub fn hamming_256(a: &[u64; 4], b: &[u64; 4]) -> u32 {
+    a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
+}
+
 /// 64-bit difference hash from a 9x8 grayscale image.
 pub fn dhash_9x8(gray: &[u8]) -> u64 {
     let mut h = 0u64;

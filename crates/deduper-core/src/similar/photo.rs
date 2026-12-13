@@ -1,5 +1,5 @@
 //! Photo similarity: EXIF-rotated, downscaled pHash + dHash.
-use super::hashing::{dhash_9x8, hamming, phash_32, star_clusters, BkTree};
+use super::hashing::{dhash_9x8, hamming, hamming_256, phash_256, phash_32, star_clusters, BkTree};
 use crate::model::{FileEntry, MediaInfo, Thresholds};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
@@ -52,9 +52,12 @@ pub struct PhotoPrint {
     /// (pHash, dHash) of the photo turned each way in `TURNS`, so a mirrored or rotated copy
     /// (no EXIF orientation to undo it) is still found.
     pub turned: [(u64, u64); 7],
+    /// 256-bit detail hash upright (index 0) and turned each way in `TURNS` (1..=7): checked last,
+    /// it tells apart photos that only share a layout.
+    pub detail: [[u64; 4]; 8],
 }
 
-const PRINT_BYTES: usize = 24 + 7 * 16;
+const PRINT_BYTES: usize = 24 + 7 * 16 + 8 * 32;
 
 impl PhotoPrint {
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -67,6 +70,9 @@ impl PhotoPrint {
             v.extend_from_slice(&p.to_le_bytes());
             v.extend_from_slice(&d.to_le_bytes());
         }
+        for w in self.detail.iter().flatten() {
+            v.extend_from_slice(&w.to_le_bytes());
+        }
         v
     }
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
@@ -78,21 +84,27 @@ impl PhotoPrint {
         for (i, t) in turned.iter_mut().enumerate() {
             *t = (u64_at(24 + i * 16)?, u64_at(32 + i * 16)?);
         }
+        let mut detail = [[0u64; 4]; 8];
+        for (i, w) in detail.iter_mut().flatten().enumerate() {
+            *w = u64_at(136 + i * 8)?;
+        }
         Some(PhotoPrint {
             phash: u64_at(0)?,
             dhash: u64_at(8)?,
             width: u32::from_le_bytes(b[16..20].try_into().ok()?),
             height: u32::from_le_bytes(b[20..24].try_into().ok()?),
             turned,
+            detail,
         })
     }
 }
 
-/// pHash and dHash of a grey image (any size).
-fn hashes(gray: &image::GrayImage) -> (u64, u64) {
+/// pHash, dHash and detail hash of a grey image (any size).
+fn hashes(gray: &image::GrayImage) -> (u64, u64, [u64; 4]) {
     let small = image::imageops::resize(gray, 32, 32, FilterType::Triangle);
     let tiny = image::imageops::resize(gray, 9, 8, FilterType::Triangle);
-    (phash_32(small.as_raw()), dhash_9x8(tiny.as_raw()))
+    let mid = image::imageops::resize(gray, 64, 64, FilterType::Triangle);
+    (phash_32(small.as_raw()), dhash_9x8(tiny.as_raw()), phash_256(mid.as_raw()))
 }
 
 pub struct ExifFacts {
@@ -260,12 +272,15 @@ pub fn fingerprint(path: &Path) -> Result<(PhotoPrint, MediaInfo), String> {
         let g = if gray.width() > 256 || gray.height() > 256 { image::imageops::thumbnail(&gray, 256, 256) } else { gray.clone() };
         sharpness(&g)
     };
-    let (phash, dhash) = hashes(&gray);
+    let (phash, dhash, up) = hashes(&gray);
     let mut turned = [(0, 0); 7];
-    for (t, turn) in turned.iter_mut().zip(TURNS) {
-        *t = hashes(&turn.apply(&gray));
+    let mut detail = [up; 8];
+    for (i, turn) in TURNS.into_iter().enumerate() {
+        let (p, d, x) = hashes(&turn.apply(&gray));
+        turned[i] = (p, d);
+        detail[i + 1] = x;
     }
-    let print = PhotoPrint { phash, dhash, width: w, height: h, turned };
+    let print = PhotoPrint { phash, dhash, width: w, height: h, turned, detail };
     let ext = crate::category::ext_lower(path);
     let media = MediaInfo {
         width: Some(w),
@@ -306,7 +321,7 @@ pub fn cluster_with(items: &[(usize, PhotoPrint)], th: &Thresholds, blocked: &dy
                     continue;
                 }
                 let q = &items[j].1;
-                if blocked(items[k].0, items[j].0) || hamming(dhash, q.dhash) > th.photo_dhash {
+                if blocked(items[k].0, items[j].0) || hamming(dhash, q.dhash) > th.photo_dhash || hamming_256(&p.detail[way], &q.detail[0]) > th.photo_detail {
                     continue;
                 }
                 // Aspect ratio must roughly agree (guards against crops of the same scene).
@@ -375,11 +390,26 @@ mod turn_tests {
     }
 
     #[test]
+    fn the_detail_hash_separates_photos_that_only_share_a_layout() {
+        // Same pHash, dHash and size (as two filled-in copies of one form can have); only the
+        // 256-bit detail hash differs, by 10 bits for one photo and by 68 for the other.
+        let base = PhotoPrint { phash: 0xF0F0, dhash: 0x0F0F, width: 400, height: 300, turned: [(1, 1); 7], detail: [[0; 4]; 8] };
+        let near = PhotoPrint { detail: [[0x3FF, 0, 0, 0]; 8], ..base };
+        let far = PhotoPrint { detail: [[u64::MAX, 0xF, 0, 0]; 8], ..base };
+        let th = Thresholds::default();
+        assert_eq!(cluster(&[(0, base), (1, near)], &th).len(), 1, "a close copy is kept");
+        assert!(cluster(&[(0, base), (1, far)], &th).is_empty(), "a same-layout photo is not a copy");
+        // Loose strictness lets it through.
+        assert_eq!(cluster(&[(0, base), (1, far)], &Thresholds { photo_detail: 70, ..Default::default() }).len(), 1);
+    }
+
+    #[test]
     fn print_round_trips_and_old_prints_are_refused() {
-        let p = PhotoPrint { phash: 1, dhash: 2, width: 3, height: 4, turned: [(5, 6); 7] };
+        let p = PhotoPrint { phash: 1, dhash: 2, width: 3, height: 4, turned: [(5, 6); 7], detail: [[7, 8, 9, 10]; 8] };
         let q = PhotoPrint::from_bytes(&p.to_bytes()).unwrap();
-        assert_eq!((q.phash, q.dhash, q.width, q.height, q.turned), (1, 2, 3, 4, [(5, 6); 7]));
-        // A print cached by an older version (no turned hashes) is recomputed, not misread.
+        assert_eq!((q.phash, q.dhash, q.width, q.height, q.turned, q.detail), (1, 2, 3, 4, [(5, 6); 7], [[7, 8, 9, 10]; 8]));
+        // Prints cached by older versions (without turned or detail hashes) are recomputed.
         assert!(PhotoPrint::from_bytes(&p.to_bytes()[..24]).is_none());
+        assert!(PhotoPrint::from_bytes(&p.to_bytes()[..136]).is_none());
     }
 }

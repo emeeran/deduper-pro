@@ -10,9 +10,10 @@ pub const ALGO_VERSION: i64 = 3;
 /// Bump when only document fingerprints change (4: every format compared on the same span of
 /// words), so other kinds keep their cached prints.
 pub const DOC_VERSION: i64 = 4;
-/// Bump when only photo fingerprints change (4: prints of the mirrored and rotated photo).
+/// Bump when only photo fingerprints change (5: prints of the mirrored and rotated photo, and
+/// 256-bit detail hashes).
 /// Media rows of photos are recomputed with them.
-pub const PHOTO_VERSION: i64 = 4;
+pub const PHOTO_VERSION: i64 = 5;
 
 /// The version a row of this kind must carry to be used.
 pub fn version(kind: i64) -> i64 {

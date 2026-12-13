@@ -56,11 +56,15 @@ impl Default for Modes {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Thresholds {
     /// Max Hamming distance between 64-bit pHashes for photos.
     pub photo_phash: u32,
     /// Max Hamming distance between 64-bit dHashes for photos.
     pub photo_dhash: u32,
+    /// Max Hamming distance between the 256-bit detail hashes of two photos that passed the
+    /// pHash and dHash checks (tells apart photos that only share a layout).
+    pub photo_detail: u32,
     /// Minimum acoustic similarity (0..1) for music.
     pub audio_similarity: f32,
     /// Max duration difference in seconds for music.
@@ -80,6 +84,7 @@ impl Default for Thresholds {
         Thresholds {
             photo_phash: 6,
             photo_dhash: 10,
+            photo_detail: 50,
             audio_similarity: 0.85,
             audio_duration_s: 3.0,
             video_duration_ratio: 0.02,
