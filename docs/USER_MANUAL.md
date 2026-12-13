@@ -71,7 +71,7 @@ That is the whole loop. The next sections explain the choices.
 | Scan type | What it finds |
 | --- | --- |
 | **Identical files** | Files with exactly the same contents, whatever their names. Fastest. |
-| **Photos** | Identical photos plus resized, re-saved or converted copies. |
+| **Photos** | Identical photos plus resized, re-saved, converted, mirrored or rotated copies. |
 | **Music** | The same song in another format or bitrate. |
 | **Videos** | Identical videos plus re-encoded or resized copies. |
 | **Documents & ebooks** | The same text as PDF, DOCX, ODT, TXT, EPUB, MOBI, CBZ and more. |
@@ -245,8 +245,8 @@ files stay unselected, and files that changed since the export are left alone.
 
 ### Photos
 
-Deduper finds resized, re-compressed and converted copies, including HEIC/AVIF and camera RAW
-previews. A RAW file and the JPEG saved beside it count as one shot and are never split by Auto
+Deduper finds resized, re-compressed, converted, mirrored and rotated copies, including HEIC/AVIF
+and camera RAW previews. A RAW file and the JPEG saved beside it count as one shot and are never split by Auto
 Select.
 
 The thumbnail view is the best way to review similar photos. **Compare Side by Side** highlights

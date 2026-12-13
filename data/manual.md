@@ -44,7 +44,7 @@ You can also start Deduper from your file manager: right-click a folder and choo
 Pick one in the sidebar. Each also finds byte-for-byte identical copies.
 
 - **Identical files**: files whose contents are exactly the same, whatever their names or dates. Files with a unique size are never even opened, and possible matches are confirmed with a full BLAKE3 hash. This is the fastest scan.
-- **Photos**: also finds resized, re-compressed and converted copies of the same picture (JPEG, PNG, WebP, TIFF, HEIC, AVIF and camera RAW previews). A RAW file and the JPEG saved beside it count as one shot.
+- **Photos**: also finds resized, re-compressed, converted, mirrored and rotated copies of the same picture (JPEG, PNG, WebP, TIFF, HEIC, AVIF and camera RAW previews). A RAW file and the JPEG saved beside it count as one shot.
 - **Music**: also finds the same recording in another format or bitrate, using acoustic fingerprints (Chromaprint's `fpcalc`), tags and MusicBrainz ids.
 - **Videos**: also finds re-encoded or resized copies by comparing ten frames and the duration. Needs FFmpeg.
 - **Documents & ebooks**: also finds the same text in another format or edition: PDF, DOCX, ODT, TXT, EPUB, MOBI/AZW3 and CBZ comics. Ebooks with the same ISBN match too. Needs `pdftotext` for PDFs.

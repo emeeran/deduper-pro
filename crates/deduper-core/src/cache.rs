@@ -8,13 +8,18 @@ use std::sync::Mutex;
 /// Bump when every fingerprint changes; old rows are then ignored.
 pub const ALGO_VERSION: i64 = 3;
 /// Bump when only document fingerprints change (4: every format compared on the same span of
-/// words), so photos, music and videos keep their cached prints.
+/// words), so other kinds keep their cached prints.
 pub const DOC_VERSION: i64 = 4;
+/// Bump when only photo fingerprints change (4: prints of the mirrored and rotated photo).
+/// Media rows of photos are recomputed with them.
+pub const PHOTO_VERSION: i64 = 4;
 
 /// The version a row of this kind must carry to be used.
 pub fn version(kind: i64) -> i64 {
     if kind == Kind::Doc as i64 {
         DOC_VERSION
+    } else if kind == Kind::Photo as i64 {
+        PHOTO_VERSION
     } else {
         ALGO_VERSION
     }
@@ -22,7 +27,7 @@ pub fn version(kind: i64) -> i64 {
 
 /// SQL for `version(kind)` (keep in step with it).
 fn version_sql() -> String {
-    format!("CASE kind WHEN {} THEN {} ELSE {} END", Kind::Doc as i64, DOC_VERSION, ALGO_VERSION)
+    format!("CASE kind WHEN {} THEN {} WHEN {} THEN {} ELSE {} END", Kind::Doc as i64, DOC_VERSION, Kind::Photo as i64, PHOTO_VERSION, ALGO_VERSION)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

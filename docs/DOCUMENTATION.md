@@ -15,7 +15,8 @@ maintainers, packagers, integrators and anyone extending the project. For an end
 Deduper is an offline duplicate finder for Linux. It finds:
 
 - byte-for-byte identical files of any type;
-- visually similar photos, including resized, re-compressed, converted and RAW-preview copies;
+- visually similar photos, including resized, re-compressed, converted, mirrored, rotated and
+  RAW-preview copies;
 - the same recording in another format or bitrate;
 - re-encoded or resized videos;
 - the same text in another document or ebook format/edition;
@@ -39,7 +40,7 @@ so an invariant enforced in the core holds everywhere.
 | Capability | Detector | Notes |
 | --- | --- | --- |
 | Identical files | `exact.rs` | Size buckets → inode collapse → xxHash3 partial → BLAKE3 full. Unique sizes are never hashed. |
-| Similar photos | `similar/photo.rs` | EXIF-rotated pHash + dHash, BK-tree search, aspect-ratio guard, sharpness tie-break. |
+| Similar photos | `similar/photo.rs` | EXIF-rotated pHash + dHash in all eight orientations, BK-tree search, aspect-ratio guard, sharpness tie-break. |
 | Similar music | `similar/audio.rs` | Chromaprint via `fpcalc`, offset-tolerant comparison; tag/MusicBrainz fallback. |
 | Similar videos | `similar/video.rs` | Duration within 2% plus 8 of 10 frame pHashes; needs FFmpeg. |
 | Similar documents/ebooks | `similar/docs.rs` | Text extraction → word 3-shingles → 128-permutation MinHash + LSH; ISBN and CBZ page matching. |
@@ -253,15 +254,20 @@ Fingerprint:
   computed only for the low-frequency 8×8 block; bits are thresholded at the median of the 63 AC
   coefficients.
 - **dHash**: 64-bit difference hash from a 9×8 grayscale image (horizontal neighbour comparison).
+- Both hashes again for the seven other orientations (`TURNS`: mirrored, rotated 90°/180°/270°,
+  and the mirror image of each), so a copy turned or mirrored without an EXIF tag to undo it
+  still matches. The print is 136 bytes.
 - **Sharpness**: variance of a 3×3 Laplacian over a grayscale copy of at most 256 px. Higher is
   sharper; used to pick the best frame of a burst.
 - Media facts: pixel dimensions, lossless status by extension, capture time, metadata fields.
 
 Clustering:
 
-- A BK-tree over 64-bit pHashes finds candidates within `thresholds.photo_phash` (Hamming).
+- A BK-tree over 64-bit upright pHashes finds candidates within `thresholds.photo_phash`
+  (Hamming), queried with each photo's upright pHash and its seven turned ones.
 - A pair links when the pHash distance is within the threshold **and** the dHash distance is
-  within `photo_dhash` **and** the aspect ratios differ by no more than 5%.
+  within `photo_dhash` (both in the same orientation) **and** the aspect ratios differ by no more
+  than 5% (width and height swapped for a quarter turn).
 - A RAW and the JPEG/HEIC saved beside it (same folder, same stem, one RAW and one non-RAW) are
   explicitly blocked from linking: they are one shot, not duplicates.
 - Groups are stars, not chains (`hashing::star_clusters`): the photo with the most matches becomes
@@ -819,8 +825,8 @@ Cache kinds:
 
 - The key includes `device`, `inode`, `size`, `mtime` and `ctime`. A changed file therefore gets a
   new key and a stale row can never be served.
-- Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `ALGO_VERSION`
-  (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
+- Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `PHOTO_VERSION`
+  (`4`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
   matches the fingerprint that changed meaning (`ALGO_VERSION` re-analyzes everything), as
   `CONTRIBUTING.md` requires.
 - `preload` loads every cached row for the scanned files in one pass.
@@ -1368,8 +1374,8 @@ From `CONTRIBUTING.md`:
 - Preserve the invariants; add a test in `tests/safety.rs` for any new action or rule.
 - No network access and no telemetry. External tools run as separate programs found on `PATH`
   (`similar/tools.rs`).
-- Bump `cache.rs::DOC_VERSION` when document fingerprints change meaning, `ALGO_VERSION` for
-  anything else (that one re-analyzes every kind).
+- Bump `cache.rs::DOC_VERSION` or `PHOTO_VERSION` when document or photo fingerprints change
+  meaning, `ALGO_VERSION` for anything else (that one re-analyzes every kind).
 - Run `make lint` and `make test`, plus `make e2e` when touching the app or CLI.
 - License is MIT OR Apache-2.0.
 

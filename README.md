@@ -16,7 +16,7 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 | Scan type | How duplicates are found |
 | --- | --- |
 | Identical files | Size buckets → inode collapse → xxHash3 of head/middle/tail → full BLAKE3 hash. Files with a unique size are never opened. |
-| Photos | EXIF-rotated, downscaled 64-bit pHash + dHash, BK-tree search, aspect-ratio guard |
+| Photos | EXIF-rotated, downscaled 64-bit pHash + dHash in all eight orientations (mirrored and rotated copies match), BK-tree search, aspect-ratio guard |
 | Music | Chromaprint fingerprints (via `fpcalc`) with offset search; tag + duration fallback |
 | Videos | Duration within 2% and 8 of 10 frame pHashes matching (frames decoded by FFmpeg at 32×32) |
 | Documents & ebooks | Normalized text → word 3-shingles → MinHash + LSH; EPUB ISBN/title/author |

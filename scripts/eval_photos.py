@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Photo detector accuracy on your own photos: recall per kind of edit, and false matches.
 
-Each source photo is copied and edited 13 ways (resized, re-compressed, converted, recoloured,
+Each source photo is copied and edited 14 ways (resized, re-compressed, converted, recoloured,
 cropped, framed, watermarked, rotated, mirrored); the library is scanned with --mode photos and
 every pair is scored: a pair should match exactly when both come from the same source photo.
 Sources that already match each other (bursts, copies) are reduced to one first, so they do not
@@ -36,6 +36,7 @@ EDITS = {
     "rot2deg": (lambda im: im.rotate(2, resample=Image.BICUBIC), "jpg", {"quality": 90}),
     "mirror": (ImageOps.mirror, "jpg", {"quality": 90}),
     "rot90": (lambda im: im.rotate(90, expand=True), "jpg", {"quality": 90}),
+    "rot180": (lambda im: im.rotate(180), "jpg", {"quality": 90}),
 }
 PHOTO_EXT = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp")
 

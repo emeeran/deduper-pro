@@ -6,34 +6,93 @@ use image::{DynamicImage, GenericImageView};
 use std::io::BufReader;
 use std::path::Path;
 
+/// The seven other ways a photo can be turned or mirrored, in `PhotoPrint::turned` order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Mirror,
+    Rotate90,
+    Rotate180,
+    Rotate270,
+    /// Mirrored, then turned 90 degrees.
+    Transpose,
+    /// Upside-down mirror image.
+    FlipVertical,
+    /// Mirrored, then turned 270 degrees.
+    Transverse,
+}
+
+pub const TURNS: [Turn; 7] = [Turn::Mirror, Turn::Rotate90, Turn::Rotate180, Turn::Rotate270, Turn::Transpose, Turn::FlipVertical, Turn::Transverse];
+
+impl Turn {
+    /// Whether width and height trade places.
+    pub fn swaps_sides(self) -> bool {
+        matches!(self, Turn::Rotate90 | Turn::Rotate270 | Turn::Transpose | Turn::Transverse)
+    }
+
+    fn apply(self, g: &image::GrayImage) -> image::GrayImage {
+        use image::imageops::{flip_horizontal, flip_vertical, rotate180, rotate270, rotate90};
+        match self {
+            Turn::Mirror => flip_horizontal(g),
+            Turn::Rotate90 => rotate90(g),
+            Turn::Rotate180 => rotate180(g),
+            Turn::Rotate270 => rotate270(g),
+            Turn::Transpose => rotate90(&flip_horizontal(g)),
+            Turn::FlipVertical => flip_vertical(g),
+            Turn::Transverse => rotate270(&flip_horizontal(g)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PhotoPrint {
     pub phash: u64,
     pub dhash: u64,
     pub width: u32,
     pub height: u32,
+    /// (pHash, dHash) of the photo turned each way in `TURNS`, so a mirrored or rotated copy
+    /// (no EXIF orientation to undo it) is still found.
+    pub turned: [(u64, u64); 7],
 }
+
+const PRINT_BYTES: usize = 24 + 7 * 16;
 
 impl PhotoPrint {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut v = Vec::with_capacity(24);
+        let mut v = Vec::with_capacity(PRINT_BYTES);
         v.extend_from_slice(&self.phash.to_le_bytes());
         v.extend_from_slice(&self.dhash.to_le_bytes());
         v.extend_from_slice(&self.width.to_le_bytes());
         v.extend_from_slice(&self.height.to_le_bytes());
+        for (p, d) in &self.turned {
+            v.extend_from_slice(&p.to_le_bytes());
+            v.extend_from_slice(&d.to_le_bytes());
+        }
         v
     }
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
-        if b.len() != 24 {
+        if b.len() != PRINT_BYTES {
             return None;
         }
+        let u64_at = |o: usize| b[o..o + 8].try_into().ok().map(u64::from_le_bytes);
+        let mut turned = [(0, 0); 7];
+        for (i, t) in turned.iter_mut().enumerate() {
+            *t = (u64_at(24 + i * 16)?, u64_at(32 + i * 16)?);
+        }
         Some(PhotoPrint {
-            phash: u64::from_le_bytes(b[0..8].try_into().ok()?),
-            dhash: u64::from_le_bytes(b[8..16].try_into().ok()?),
+            phash: u64_at(0)?,
+            dhash: u64_at(8)?,
             width: u32::from_le_bytes(b[16..20].try_into().ok()?),
             height: u32::from_le_bytes(b[20..24].try_into().ok()?),
+            turned,
         })
     }
+}
+
+/// pHash and dHash of a grey image (any size).
+fn hashes(gray: &image::GrayImage) -> (u64, u64) {
+    let small = image::imageops::resize(gray, 32, 32, FilterType::Triangle);
+    let tiny = image::imageops::resize(gray, 9, 8, FilterType::Triangle);
+    (phash_32(small.as_raw()), dhash_9x8(tiny.as_raw()))
 }
 
 pub struct ExifFacts {
@@ -201,9 +260,12 @@ pub fn fingerprint(path: &Path) -> Result<(PhotoPrint, MediaInfo), String> {
         let g = if gray.width() > 256 || gray.height() > 256 { image::imageops::thumbnail(&gray, 256, 256) } else { gray.clone() };
         sharpness(&g)
     };
-    let small = image::imageops::resize(&gray, 32, 32, FilterType::Triangle);
-    let tiny = image::imageops::resize(&gray, 9, 8, FilterType::Triangle);
-    let print = PhotoPrint { phash: phash_32(small.as_raw()), dhash: dhash_9x8(tiny.as_raw()), width: w, height: h };
+    let (phash, dhash) = hashes(&gray);
+    let mut turned = [(0, 0); 7];
+    for (t, turn) in turned.iter_mut().zip(TURNS) {
+        *t = hashes(&turn.apply(&gray));
+    }
+    let print = PhotoPrint { phash, dhash, width: w, height: h, turned };
     let ext = crate::category::ext_lower(path);
     let media = MediaInfo {
         width: Some(w),
@@ -232,24 +294,29 @@ pub fn cluster_with(items: &[(usize, PhotoPrint)], th: &Thresholds, blocked: &dy
     let mut edges: Vec<(usize, usize, u8)> = Vec::new();
     let mut out = Vec::new();
     for (k, (_, p)) in items.iter().enumerate() {
-        out.clear();
-        tree.query(p.phash, th.photo_phash, &mut out);
-        for &j in &out {
-            if j <= k {
-                continue;
-            }
-            let q = &items[j].1;
-            if blocked(items[k].0, items[j].0) {
-                continue;
-            }
-            if hamming(p.dhash, q.dhash) <= th.photo_dhash {
+        // As it is, then turned or mirrored each way: a match in any orientation counts.
+        let ways = std::iter::once((p.phash, p.dhash, false)).chain(p.turned.iter().zip(TURNS).map(|(&(ph, dh), t)| (ph, dh, t.swaps_sides())));
+        for (way, (phash, dhash, swapped)) in ways.enumerate() {
+            out.clear();
+            tree.query(phash, th.photo_phash, &mut out);
+            for &j in &out {
+                // Upright pairs are looked at once; turned ones from both sides (the relation is
+                // not exactly symmetric), duplicates are merged by `star_clusters`.
+                if j == k || (way == 0 && j < k) {
+                    continue;
+                }
+                let q = &items[j].1;
+                if blocked(items[k].0, items[j].0) || hamming(dhash, q.dhash) > th.photo_dhash {
+                    continue;
+                }
                 // Aspect ratio must roughly agree (guards against crops of the same scene).
-                let ra = p.width as f32 / p.height.max(1) as f32;
+                let (pw, ph) = if swapped { (p.height, p.width) } else { (p.width, p.height) };
+                let ra = pw as f32 / ph.max(1) as f32;
                 let rb = q.width as f32 / q.height.max(1) as f32;
                 if (ra - rb).abs() / ra.max(rb) > 0.05 {
                     continue;
                 }
-                let d = hamming(p.phash, q.phash);
+                let d = hamming(phash, q.phash);
                 edges.push((k, j, (100.0 - d as f32 * 100.0 / 64.0).round() as u8));
             }
         }
@@ -263,4 +330,56 @@ pub fn quality_key(f: &FileEntry) -> u64 {
     let px = f.media.width.unwrap_or(0) as u64 * f.media.height.unwrap_or(0) as u64;
     let sharp = f.media.sharpness.unwrap_or(0.0).clamp(0.0, 65535.0) as u64;
     (px << 16) | sharp
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use image::{imageops, Rgb, RgbImage};
+
+    /// A picture with no symmetry: a diagonal gradient, a bright block top-left and a bar.
+    fn scene(seed: u32) -> RgbImage {
+        RgbImage::from_fn(300, 200, |x, y| {
+            let g = ((x * 3 + y * 2 + seed * 40) % 256) as u8;
+            if x < 90 && y < 70 {
+                Rgb([250, 250, 250])
+            } else if (120..140).contains(&x) && y > 60 + seed * 30 {
+                Rgb([10, 10, 10])
+            } else {
+                Rgb([g, g / 2, 255 - g])
+            }
+        })
+    }
+
+    #[test]
+    fn mirrored_and_rotated_copies_match_unrelated_photos_do_not() {
+        let d = tempfile::tempdir().unwrap();
+        let orig = scene(0);
+        let save = |name: &str, im: &RgbImage| {
+            let p = d.path().join(name);
+            im.save(&p).unwrap();
+            fingerprint(&p).unwrap().0
+        };
+        let items = vec![
+            (0, save("orig.png", &orig)),
+            (1, save("mirror.png", &imageops::flip_horizontal(&orig))),
+            (2, save("rot90.png", &imageops::rotate90(&orig))),
+            (3, save("rot180.png", &imageops::rotate180(&orig))),
+            (4, save("other.png", &imageops::rotate90(&scene(3)))),
+        ];
+        let groups = cluster(&items, &Thresholds::default());
+        assert_eq!(groups.len(), 1, "{:?}", groups);
+        let mut members = groups[0].0.clone();
+        members.sort();
+        assert_eq!(members, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn print_round_trips_and_old_prints_are_refused() {
+        let p = PhotoPrint { phash: 1, dhash: 2, width: 3, height: 4, turned: [(5, 6); 7] };
+        let q = PhotoPrint::from_bytes(&p.to_bytes()).unwrap();
+        assert_eq!((q.phash, q.dhash, q.width, q.height, q.turned), (1, 2, 3, 4, [(5, 6); 7]));
+        // A print cached by an older version (no turned hashes) is recomputed, not misread.
+        assert!(PhotoPrint::from_bytes(&p.to_bytes()[..24]).is_none());
+    }
 }
