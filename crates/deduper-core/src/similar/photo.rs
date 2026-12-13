@@ -1,5 +1,5 @@
 //! Photo similarity: EXIF-rotated, downscaled pHash + dHash.
-use super::hashing::{dhash_9x8, hamming, phash_32, BkTree, Dsu};
+use super::hashing::{dhash_9x8, hamming, phash_32, star_clusters, BkTree};
 use crate::model::{FileEntry, MediaInfo, Thresholds};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
@@ -229,8 +229,7 @@ pub fn cluster_with(items: &[(usize, PhotoPrint)], th: &Thresholds, blocked: &dy
     for (k, (_, p)) in items.iter().enumerate() {
         tree.insert(p.phash, k);
     }
-    let mut dsu = Dsu::new(items.len());
-    let mut worst = vec![0u32; items.len()];
+    let mut edges: Vec<(usize, usize, u8)> = Vec::new();
     let mut out = Vec::new();
     for (k, (_, p)) in items.iter().enumerate() {
         out.clear();
@@ -250,21 +249,13 @@ pub fn cluster_with(items: &[(usize, PhotoPrint)], th: &Thresholds, blocked: &dy
                 if (ra - rb).abs() / ra.max(rb) > 0.05 {
                     continue;
                 }
-                dsu.union(k, j);
                 let d = hamming(p.phash, q.phash);
-                worst[k] = worst[k].max(d);
-                worst[j] = worst[j].max(d);
+                edges.push((k, j, (100.0 - d as f32 * 100.0 / 64.0).round() as u8));
             }
         }
     }
-    dsu.clusters()
-        .into_iter()
-        .map(|c| {
-            let w = c.iter().map(|&k| worst[k]).max().unwrap_or(0);
-            let score = (100.0 - w as f32 * 100.0 / 64.0).round() as u8;
-            (c.iter().map(|&k| items[k].0).collect(), score)
-        })
-        .collect()
+    // Every member must match its group's centre directly (no chains of near-misses).
+    star_clusters(items.len(), &edges).into_iter().map(|(c, score)| (c.iter().map(|&k| items[k].0).collect(), score)).collect()
 }
 
 /// Higher is better: resolution first, then sharpness (picks the best frame of a burst).

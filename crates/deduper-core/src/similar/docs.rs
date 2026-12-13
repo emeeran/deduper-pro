@@ -13,6 +13,9 @@ const SHINGLE: usize = 3;
 const BANDS: usize = 32;
 const ROWS: usize = PERMS / BANDS;
 pub(crate) const MAX_CHARS: usize = 400_000;
+/// Every format is compared on its first this-many words (about 50-80 book pages), so a PDF, its
+/// text export and an EPUB of the same book cover the same span whatever their length.
+pub const SPAN_WORDS: usize = 20_000;
 
 #[derive(Clone, Debug, Default)]
 pub struct DocPrint {
@@ -157,9 +160,7 @@ pub fn extract(path: &Path) -> Result<Extracted, String> {
             ex.isbn = m.isbn;
         }
         "pdf" => {
-            let tool = tools::pdftotext().ok_or("pdftotext not installed")?;
-            let out = Command::new(tool).args(["-q", "-l", "60", "-enc", "UTF-8"]).arg(path).arg("-").output().map_err(|e| e.to_string())?;
-            ex.text = String::from_utf8_lossy(&out.stdout).into_owned();
+            ex.text = pdf_text(path)?;
             // PDF metadata title/author via pdfinfo-like parsing is skipped; text carries the signal.
         }
         _ => return Err(format!("text extraction not supported for .{}", ext)),
@@ -172,6 +173,43 @@ pub fn extract(path: &Path) -> Result<Extracted, String> {
         ex.text.truncate(cut);
     }
     Ok(ex)
+}
+
+/// The text of a PDF, read until it holds `SPAN_WORDS` words (pdftotext is stopped there, so a
+/// long book costs no more than its opening chapters).
+fn pdf_text(path: &Path) -> Result<String, String> {
+    let tool = tools::pdftotext().ok_or("pdftotext not installed")?;
+    let mut child = Command::new(tool)
+        .args(["-q", "-enc", "UTF-8"])
+        .arg(path)
+        .arg("-")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take().ok_or("pdftotext gave no output")?;
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0u8; 64 << 10];
+    let mut checked = 0;
+    loop {
+        let n = out.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        // Counting words is cheap but not free: count again only after enough new text.
+        let enough = bytes.len() >= MAX_CHARS * 4
+            || (bytes.len() - checked >= (128 << 10) && {
+                checked = bytes.len();
+                normalize_words(&String::from_utf8_lossy(&bytes)).len() > SPAN_WORDS
+            });
+        if enough {
+            let _ = child.kill();
+            break;
+        }
+    }
+    let _ = child.wait();
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn normalize_words(text: &str) -> Vec<String> {
@@ -260,7 +298,8 @@ pub fn fingerprint(path: &Path, _cat: Category) -> Result<(DocPrint, MediaInfo),
         return Ok((print, MediaInfo::default()));
     }
     let ex = extract(path)?;
-    let words = normalize_words(&ex.text);
+    let mut words = normalize_words(&ex.text);
+    words.truncate(SPAN_WORDS);
     if words.len() < 20 && ex.isbn.is_empty() {
         return Err("too little text to compare".into());
     }
@@ -282,13 +321,8 @@ pub fn fingerprint(path: &Path, _cat: Category) -> Result<(DocPrint, MediaInfo),
 
 pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>, u8)> {
     use std::collections::HashMap;
-    let mut dsu = super::hashing::Dsu::new(items.len());
-    let mut worst = vec![100u8; items.len()];
-    let mut link = |dsu: &mut super::hashing::Dsu, a: usize, b: usize, s: u8| {
-        dsu.union(a, b);
-        worst[a] = worst[a].min(s);
-        worst[b] = worst[b].min(s);
-    };
+    let mut edges: Vec<(usize, usize, u8)> = Vec::new();
+    let mut link = |a: usize, b: usize, s: u8| edges.push((a, b, s));
     // ISBN is a strong signal on its own.
     let mut by_isbn: HashMap<&str, Vec<usize>> = HashMap::new();
     for (k, (_, p)) in items.iter().enumerate() {
@@ -297,8 +331,11 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
         }
     }
     for v in by_isbn.values() {
-        for w in v.windows(2) {
-            link(&mut dsu, w[0], w[1], 99);
+        // Every edition shares the ISBN, so each pair is a direct match.
+        for (i, &a) in v.iter().enumerate().take(200) {
+            for &b in &v[i + 1..v.len().min(200)] {
+                link(a, b, 99);
+            }
         }
     }
     // Comics: share of pages with a perceptual match (pHash distance <= 8).
@@ -318,7 +355,7 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
             let matched = pa.iter().filter(|x| pb.iter().any(|y| super::hashing::hamming(**x, *y) <= 8)).count();
             let frac = matched as f32 / n.max(m) as f32;
             if frac >= th.doc_jaccard.min(0.9) {
-                link(&mut dsu, *a, *b, (frac * 100.0).round() as u8);
+                link(*a, *b, (frac * 100.0).round() as u8);
             }
         }
     }
@@ -354,18 +391,13 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
                     && strsim::jaro_winkler(&pa.title, &pb.title) >= 0.92
                     && (pa.author.is_empty() || pb.author.is_empty() || strsim::jaro_winkler(&pa.author, &pb.author) >= 0.92);
                 if jac >= th.doc_jaccard || (meta_match && jac >= 0.6) {
-                    link(&mut dsu, a, b, (jac * 100.0).round() as u8);
+                    link(a, b, (jac * 100.0).round() as u8);
                 }
             }
         }
     }
-    dsu.clusters()
-        .into_iter()
-        .map(|c| {
-            let w = c.iter().map(|&k| worst[k]).min().unwrap_or(100);
-            (c.iter().map(|&k| items[k].0).collect(), w)
-        })
-        .collect()
+    // Every member must match its group's centre directly (no chains of near-misses).
+    super::hashing::star_clusters(items.len(), &edges).into_iter().map(|(c, score)| (c.iter().map(|&k| items[k].0).collect(), score)).collect()
 }
 
 /// MOBI / AZW / AZW3 (KF8) text: PalmDB records with PalmDOC compression, plus EXTH metadata.
@@ -529,5 +561,29 @@ pub mod mobi {
         let text = if utf8 { String::from_utf8_lossy(&raw).into_owned() } else { raw.iter().map(|&c| c as char).collect() };
         book.text = super::strip_tags(&text);
         Ok(book)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(n: usize, seed: usize) -> String {
+        (0..n).map(|i| format!("w{}", (i * 7919 + seed * 104_729) % 50_000)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn long_documents_compare_on_the_same_span() {
+        // A long text and a copy cut just past SPAN_WORDS (what a stopped PDF read gives) get the
+        // same print, however long the original is.
+        let d = tempfile::tempdir().unwrap();
+        let full = words(SPAN_WORDS * 3, 1);
+        let cut: String = full.split(' ').take(SPAN_WORDS + 500).collect::<Vec<_>>().join(" ");
+        std::fs::write(d.path().join("full.txt"), &full).unwrap();
+        std::fs::write(d.path().join("cut.txt"), &cut).unwrap();
+        let (a, _) = fingerprint(&d.path().join("full.txt"), Category::Document).unwrap();
+        let (b, _) = fingerprint(&d.path().join("cut.txt"), Category::Document).unwrap();
+        assert_eq!(a.words as usize, SPAN_WORDS);
+        assert_eq!(jaccard(&a.minhash, &b.minhash), 1.0);
     }
 }

@@ -23,7 +23,10 @@ make lint       # rustfmt and clippy, as CI runs them
   `crates/deduper-core/tests/safety.rs` for any new action or rule.
 - **No network access**, no telemetry. New external tools run as separate programs found on PATH
   (see `similar/tools.rs`) so the binaries stay small.
-- Bump `ALGO_VERSION` in `cache.rs` when a fingerprint changes meaning.
+- Bump `DOC_VERSION` in `cache.rs` when document fingerprints change meaning, `ALGO_VERSION` for
+  any other fingerprint.
+- Changing a detector: run `scripts/eval_photos.py` / `scripts/eval_docs.py` on real files before
+  and after, and quote both.
 - Run `make lint` and `make test` before sending a change; run `make e2e` when you touch the app
   or the CLI.
 

@@ -264,7 +264,10 @@ Clustering:
   within `photo_dhash` **and** the aspect ratios differ by no more than 5%.
 - A RAW and the JPEG/HEIC saved beside it (same folder, same stem, one RAW and one non-RAW) are
   explicitly blocked from linking: they are one shot, not duplicates.
-- Union-find produces clusters; the group score is `100 − max_phash_distance × 100 / 64`.
+- Groups are stars, not chains (`hashing::star_clusters`): the photo with the most matches becomes
+  a centre and takes the photos it matches directly, then the next. Every member matches its
+  centre, so a run of small differences can no longer join unrelated photos. The group score is
+  `100 − max_phash_distance_to_centre × 100 / 64`.
 
 Defaults: `photo_phash = 6`, `photo_dhash = 10`.
 
@@ -323,12 +326,13 @@ Text extraction by extension:
 | `odt`, `odp`, `ods` | Read `content.xml`, strip tags. |
 | `epub` | Read `.opf` (title, author, ISBN) plus `.xhtml`/`.html` text. |
 | `mobi`, `azw`, `azw3`, `prc` | PalmDOC decompression, EXTH metadata, DRM/HUFF-CDIC refused explicitly. |
-| `pdf` | `pdftotext -q -l 60 -enc UTF-8`; missing tool is reported. |
+| `pdf` | `pdftotext -q -enc UTF-8`, read until it has `SPAN_WORDS` words, then stopped; missing tool is reported. |
 | `cbz` | Comic pages: one 64-bit pHash per page. |
 
 Fingerprint:
 
-- Normalize words (alphanumeric runs, lowercased).
+- Normalize words (alphanumeric runs, lowercased) and keep the first `SPAN_WORDS` (20,000), so every
+  format of a long document (PDF, its text export, an EPUB) is compared on the same span.
 - Build word **3-shingles** and a 128-permutation MinHash signature. Permutations are cheap
   mixes of an xxHash3 base rather than 128 independent hash functions.
 - ISBN, normalized title and author are kept as strong metadata.
@@ -342,7 +346,8 @@ Clustering:
   with MinHash Jaccard ≥ `doc_jaccard` (0.80 by default), or `≥ 0.6` when title
   Jaro-Winkler ≥ 0.92 and authors are compatible.
 - Items with fewer than 20 words are skipped (unless they have an ISBN).
-- The group score is the minimum Jaccard estimate × 100.
+- Groups are stars around a centre that each member matches directly, as for photos. The group
+  score is the lowest member-to-centre score (Jaccard estimate × 100, or 99 for an ISBN match).
 
 ### 5.8 Similar name detector (`engine.rs`, `rules::normalized_name`)
 
@@ -814,8 +819,10 @@ Cache kinds:
 
 - The key includes `device`, `inode`, `size`, `mtime` and `ctime`. A changed file therefore gets a
   new key and a stale row can never be served.
-- `ALGO_VERSION` is `3`. Rows with a different version are ignored. Bump it whenever a
-  fingerprint changes meaning, as `CONTRIBUTING.md` requires.
+- Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `ALGO_VERSION`
+  (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
+  matches the fingerprint that changed meaning (`ALGO_VERSION` re-analyzes everything), as
+  `CONTRIBUTING.md` requires.
 - `preload` loads every cached row for the scanned files in one pass.
 - Writes are batched and flushed in one transaction. Rows not refreshed for 30 days are pruned.
 - `MAX_ROWS` is 3,000,000. Above that, the least recently seen half is deleted and the database is
@@ -1306,7 +1313,9 @@ Indicative measurements from the project sandbox (4 cores, virtual disk reported
 | Same tree re-scanned with cache | 1.2–1.6 s |
 
 Treat these as ballpark figures, not guarantees. `scripts/bench.sh [FILES]` measures your machine;
-`scripts/eval.py` measures detector precision/recall on a synthetic set.
+`scripts/eval.py` measures detector precision/recall on a synthetic set (needs ImageMagick);
+`scripts/eval_photos.py` and `scripts/eval_docs.py` measure recall per kind of edit and false
+matches on your own photos and PDFs (Pillow, poppler-utils).
 
 ---
 
@@ -1359,7 +1368,8 @@ From `CONTRIBUTING.md`:
 - Preserve the invariants; add a test in `tests/safety.rs` for any new action or rule.
 - No network access and no telemetry. External tools run as separate programs found on `PATH`
   (`similar/tools.rs`).
-- Bump `cache.rs::ALGO_VERSION` when a fingerprint changes meaning.
+- Bump `cache.rs::DOC_VERSION` when document fingerprints change meaning, `ALGO_VERSION` for
+  anything else (that one re-analyzes every kind).
 - Run `make lint` and `make test`, plus `make e2e` when touching the app or CLI.
 - License is MIT OR Apache-2.0.
 

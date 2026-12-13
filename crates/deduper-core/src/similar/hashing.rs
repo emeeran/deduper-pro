@@ -161,9 +161,77 @@ impl Dsu {
     }
 }
 
+/// Groups from direct matches, without chaining. Union-find joins A and C whenever A~B and B~C,
+/// so a long enough chain of small differences put unrelated files in one group. Here every
+/// group has a centre that each member matches directly: the file with the most matches becomes
+/// a centre (ties: higher total score, then lower index) and takes its matches that are not in a
+/// group yet, then the next. `edges` are (a, b, score), higher score = closer. Returns each
+/// group's members (centre first) and its lowest member-to-centre score.
+pub fn star_clusters(n: usize, edges: &[(usize, usize, u8)]) -> Vec<(Vec<usize>, u8)> {
+    let mut adj: Vec<std::collections::HashMap<usize, u8>> = vec![Default::default(); n];
+    for &(a, b, s) in edges {
+        if a == b {
+            continue;
+        }
+        let e = adj[a].entry(b).or_insert(s);
+        *e = (*e).max(s);
+        let e = adj[b].entry(a).or_insert(s);
+        *e = (*e).max(s);
+    }
+    let mut order: Vec<usize> = (0..n).filter(|&i| !adj[i].is_empty()).collect();
+    let total = |i: usize| adj[i].values().map(|&s| s as u32).sum::<u32>();
+    order.sort_by(|&a, &b| adj[b].len().cmp(&adj[a].len()).then(total(b).cmp(&total(a))).then(a.cmp(&b)));
+    let mut taken = vec![false; n];
+    let mut out = Vec::new();
+    for c in order {
+        if taken[c] {
+            continue;
+        }
+        let mut members: Vec<(usize, u8)> = adj[c].iter().filter(|(&m, _)| !taken[m]).map(|(&m, &s)| (m, s)).collect();
+        if members.is_empty() {
+            continue;
+        }
+        members.sort();
+        taken[c] = true;
+        let worst = members.iter().map(|&(_, s)| s).min().unwrap_or(100);
+        let mut group = vec![c];
+        for (m, _) in members {
+            taken[m] = true;
+            group.push(m);
+        }
+        out.push((group, worst));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_clusters_do_not_chain() {
+        // 0~1~2~3~4 in a line: union-find would give one group of five; 0 and 4 share nothing.
+        let edges = [(0, 1, 90), (1, 2, 90), (2, 3, 90), (3, 4, 90)];
+        let groups = star_clusters(5, &edges);
+        for (g, _) in &groups {
+            let c = g[0];
+            for &m in &g[1..] {
+                assert!(edges.iter().any(|&(a, b, _)| (a, b) == (c, m) || (a, b) == (m, c)), "{:?} not linked to its centre", g);
+            }
+        }
+        assert!(groups.iter().all(|(g, _)| g.len() <= 3));
+    }
+
+    #[test]
+    fn star_clusters_keep_a_burst_together() {
+        // Middle frame matches both ends: one group, centred on it, scored by its weakest link.
+        let groups = star_clusters(3, &[(0, 1, 95), (1, 2, 88)]);
+        assert_eq!(groups, vec![(vec![1, 0, 2], 88)]);
+        // A clique stays one group.
+        let groups = star_clusters(4, &[(0, 1, 99), (0, 2, 99), (0, 3, 99), (1, 2, 99), (1, 3, 99), (2, 3, 99)]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0.len(), 4);
+    }
     #[test]
     fn bktree_finds_within_radius() {
         let mut t = BkTree::new();

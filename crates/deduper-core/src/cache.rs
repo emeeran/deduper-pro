@@ -5,8 +5,25 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-/// Bump when any fingerprint algorithm changes; old rows are then ignored.
+/// Bump when every fingerprint changes; old rows are then ignored.
 pub const ALGO_VERSION: i64 = 3;
+/// Bump when only document fingerprints change (4: every format compared on the same span of
+/// words), so photos, music and videos keep their cached prints.
+pub const DOC_VERSION: i64 = 4;
+
+/// The version a row of this kind must carry to be used.
+pub fn version(kind: i64) -> i64 {
+    if kind == Kind::Doc as i64 {
+        DOC_VERSION
+    } else {
+        ALGO_VERSION
+    }
+}
+
+/// SQL for `version(kind)` (keep in step with it).
+fn version_sql() -> String {
+    format!("CASE kind WHEN {} THEN {} ELSE {} END", Kind::Doc as i64, DOC_VERSION, ALGO_VERSION)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -63,8 +80,8 @@ impl Cache {
         let conn = conn.lock().unwrap();
         let wanted: std::collections::HashSet<Key> = files.iter().map(key).collect();
         let mut map = self.loaded.lock().unwrap();
-        if let Ok(mut st) = conn.prepare("SELECT dev, ino, size, mtime, ctime, kind, value FROM fp WHERE ver = ?1") {
-            let rows = st.query_map(params![ALGO_VERSION], |r| {
+        if let Ok(mut st) = conn.prepare(&format!("SELECT dev, ino, size, mtime, ctime, kind, value FROM fp WHERE ver = {}", version_sql())) {
+            let rows = st.query_map([], |r| {
                 Ok((
                     (r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?),
                     r.get::<_, i64>(5)?,
@@ -108,11 +125,11 @@ impl Cache {
                         Err(_) => return,
                     };
                 for ((d, i, s, m, c), kind, v) in pending.drain(..) {
-                    let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, ALGO_VERSION, v, now]);
+                    let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, version(kind as i64), v, now]);
                 }
             }
             // Prune rows not refreshed for 30 days, and old algorithm versions.
-            let _ = tx.execute("DELETE FROM fp WHERE seen < ?1 OR ver != ?2", params![now - 30 * 86400, ALGO_VERSION]);
+            let _ = tx.execute(&format!("DELETE FROM fp WHERE seen < ?1 OR ver != {}", version_sql()), params![now - 30 * 86400]);
             let _ = tx.commit();
         };
         // Size cap: past the limit, drop the least recently seen half.
@@ -143,4 +160,52 @@ pub fn clear(path: &Path) -> anyhow::Result<()> {
     c.execute("DELETE FROM fp", [])?;
     c.execute_batch("VACUUM")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FileEntry;
+
+    fn file(ino: u64) -> FileEntry {
+        FileEntry {
+            path: format!("/x/{}", ino).into(),
+            size: 10,
+            dev: 1,
+            ino,
+            nlink: 1,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            mode: 0o644,
+            category: crate::model::Category::Document,
+            reference: false,
+            root: 0,
+            media: Default::default(),
+            remote_hashes: vec![],
+        }
+    }
+
+    #[test]
+    fn a_document_version_bump_keeps_other_kinds() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("cache.db");
+        {
+            let c = Cache::open(&db);
+            c.put(&file(1), Kind::Photo, vec![1]);
+            c.put(&file(1), Kind::Doc, vec![2]);
+            c.flush();
+        }
+        // Rewrite the document row as if an older build had stored it.
+        rusqlite::Connection::open(&db).unwrap().execute("UPDATE fp SET ver = ?1 WHERE kind = ?2", params![DOC_VERSION - 1, Kind::Doc as i64]).unwrap();
+        let c = Cache::open(&db);
+        c.preload(&[file(1)]);
+        assert_eq!(c.get(&file(1), Kind::Photo), Some(vec![1]));
+        assert_eq!(c.get(&file(1), Kind::Doc), None, "a stale document print was used");
+        // The next flush prunes it.
+        c.put(&file(2), Kind::Photo, vec![3]);
+        c.flush();
+        let n: i64 =
+            rusqlite::Connection::open(&db).unwrap().query_row("SELECT COUNT(*) FROM fp WHERE kind = ?1", params![Kind::Doc as i64], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+    }
 }

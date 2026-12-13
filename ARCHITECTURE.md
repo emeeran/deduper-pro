@@ -30,8 +30,10 @@ crates/deduper-gtk    `deduper-gtk` desktop app (GTK 4 + libadwaita)
    - `docs.rs`: text from PDF (pdftotext), EPUB, DOCX/ODT, MOBI/AZW3 (PalmDOC), CBZ page hashes;
      MinHash + LSH over word shingles.
    - names: normalized file names, review only.
-5. **Grouping** (`engine.rs`). Union-find over matches; exact sets inside similar groups are
-   labelled; duplicate folders are found from the exact groups (`find_duplicate_folders`).
+5. **Grouping** (`engine.rs`). Photo and document matches form star groups (every member matches
+   the group's centre directly; `hashing::star_clusters`), music and video matches use
+   union-find; exact sets inside similar groups are labelled; duplicate folders are found from
+   the exact groups (`find_duplicate_folders`).
 6. **Keepers** (`rules.rs`). Ordered rules pick the file to keep in each group; protected files
    always win; auto select never marks a RAW's companion JPEG or a name-only group.
 7. **Plan** (`plan.rs`). `build_plan` turns a selection into operations and enforces the
