@@ -50,7 +50,7 @@ impl DocPrint {
         }
         let words = u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?);
         p += 4;
-        let minhash = b[p..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+        let minhash = b[p..].as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
         Some(DocPrint { minhash, isbn: strs[0].clone(), title: strs[1].clone(), author: strs[2].clone(), words })
     }
 }
@@ -76,7 +76,7 @@ pub fn strip_tags(s: &str) -> String {
 fn zip_entries(path: &Path, pred: impl Fn(&str) -> bool) -> Result<Vec<(String, String)>, String> {
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
-    let mut names: Vec<String> = z.file_names().filter(|n| pred(n)).map(|s| s.to_string()).collect();
+    let mut names: Vec<String> = z.file_names().filter_map(|n| n.ok()).filter(|n| pred(n)).map(|s| s.into_owned()).collect();
     names.sort();
     let mut out = Vec::new();
     let mut total = 0;
@@ -262,7 +262,7 @@ fn cbz_pages(path: &Path) -> Result<Vec<String>, String> {
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
     let mut names: Vec<String> = (0..z.len())
-        .filter_map(|i| z.by_index(i).ok().map(|e| e.name().to_string()))
+        .filter_map(|i| z.by_index(i).ok().and_then(|e| e.name().ok().map(|n| n.into_owned())))
         .filter(|n| {
             let l = n.to_ascii_lowercase();
             l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".png") || l.ends_with(".webp") || l.ends_with(".gif")

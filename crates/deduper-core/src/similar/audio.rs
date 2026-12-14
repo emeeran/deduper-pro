@@ -33,7 +33,7 @@ impl AudioPrint {
         let n = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
         let tag_key = String::from_utf8(b.get(8..8 + n)?.to_vec()).ok()?;
         let rest = &b[8 + n..];
-        let fp = rest.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        let fp = rest.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         Some(AudioPrint { duration, fp, tag_key })
     }
 }
