@@ -24,6 +24,10 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.7
+
+- **Faster scans and matching**: release builds are now optimized as a whole program, so hashing and comparing files runs faster.
+
 ## New in 0.2.6
 
 - **Fix Duplicates is 10–15× faster**: the undo history and the Trash's records are now written to disk in batches instead of once per file, so moving, trashing or deleting thousands of duplicates takes seconds instead of a minute or more. An interrupted run can still be undone.
@@ -125,7 +129,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.6_amd64.deb
+sudo apt install ./deduper_0.2.7_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.

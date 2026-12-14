@@ -25,7 +25,7 @@ reads while scanning, and it does not change anything until you confirm.
 **From a Debian/Ubuntu package:**
 
 ```sh
-sudo apt install ./deduper_0.2.6_amd64.deb
+sudo apt install ./deduper_0.2.7_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`, so the helper tools are installed too.

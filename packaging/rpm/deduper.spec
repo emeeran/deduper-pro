@@ -26,6 +26,9 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Tue Dec 15 2026 Deduper contributors - 0.2.7-1
+- Faster scans and matching from whole-program optimized release builds.
+
 * Sun Dec 13 2026 Deduper contributors - 0.2.6-1
 - Fix Duplicates 10-15x faster; mirrored and rotated photo copies; fewer wrong photo and document matches; long PDFs match their text and EPUB versions.
 
