@@ -120,17 +120,42 @@ def window(title, timeout=15):
         time.sleep(0.3)
     raise AssertionError(f"window {title!r} did not open")
 
+def label_text(n):
+    """A node's name, or failing that its text (GtkInscription, used for file names in the file
+    dialog, exposes its text only through the Text interface)."""
+    if n.name:
+        return n.name
+    try:
+        t = n.queryText()
+        return t.getText(0, t.characterCount)
+    except Exception:
+        return ""
+
+def dump_tree(root, fname):
+    with open(os.path.join(SHOTS, fname), "w") as fh:
+        def rec(n, d):
+            if n is None or d > 40:
+                return
+            try:
+                fh.write(f"{'  ' * d}{n.getRoleName()} {label_text(n)!r} showing={showing(n)}\n")
+                for c in n:
+                    rec(c, d + 1)
+            except Exception as e:
+                fh.write(f"{'  ' * d}<error {e}>\n")
+        rec(root, 0)
+
 def find_in(root, role, name, timeout=15):
-    """Like wait_for, but only inside `root`."""
+    """Like wait_for, but only inside `root`, and matching a node's text as well as its name."""
     end = time.time() + timeout
     while time.time() < end:
         for n in walk(root):
             try:
-                if n.getRoleName() == role and n.name == name and showing(n):
+                if n.getRoleName() == role and label_text(n) == name and showing(n):
                     return n
             except Exception:
                 continue
         time.sleep(0.3)
+    dump_tree(root, "tree-" + re.sub(r"\W+", "-", root.name or "window") + ".txt")
     raise AssertionError(f"timed out waiting for {role} {name!r} in {root.name!r}")
 
 def click(node):
