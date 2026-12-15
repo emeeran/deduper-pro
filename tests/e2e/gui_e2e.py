@@ -107,6 +107,13 @@ def _actions(node):
     except Exception:
         return None, []
 
+def focus_window(title, timeout=10):
+    """Give keyboard focus to the window called `title` (a file dialog). Xvfb runs without a window
+    manager, so keys go to the window under the pointer: move the pointer onto it as well."""
+    subprocess.run(["timeout", str(timeout), "xdotool", "search", "--sync", "--name", title,
+                    "windowfocus", "--sync", "mousemove", "--window", "%1", "200", "150"], check=False)
+    time.sleep(0.3)
+
 def click(node):
     """Activate a widget the way assistive technology does: a button's click action, a checkbox's
     toggle, or selecting the list row that contains a label. (GTK 4 reports widget positions
@@ -587,6 +594,7 @@ def main():
         click(wait_for("toggle button", "Export or Import"))
         click(wait_for("push button", "Import from CSV…", timeout=10))
         time.sleep(1.5)
+        focus_window("Import results from CSV")
         subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
         time.sleep(0.3)
         subprocess.run(["xdotool", "type", "--delay", "10", edited], check=True)
