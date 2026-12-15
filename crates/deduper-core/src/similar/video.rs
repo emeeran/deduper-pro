@@ -27,7 +27,7 @@ impl VideoPrint {
         }
         Some(VideoPrint {
             duration: f32::from_le_bytes(b[0..4].try_into().ok()?),
-            frames: b[4..].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect(),
+            frames: b[4..].as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect(),
         })
     }
 }

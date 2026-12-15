@@ -107,6 +107,57 @@ def _actions(node):
     except Exception:
         return None, []
 
+def window(title, timeout=15):
+    """The app's window (a dialog) called `title`."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in walk(app_root()):
+            try:
+                if n.name == title and n.getRoleName() not in ("label", "heading") and n.childCount:
+                    return n
+            except Exception:
+                continue
+        time.sleep(0.3)
+    raise AssertionError(f"window {title!r} did not open")
+
+def label_text(n):
+    """A node's name, or failing that its text (GtkInscription, used for file names in the file
+    dialog, exposes its text only through the Text interface)."""
+    if n.name:
+        return n.name
+    try:
+        t = n.queryText()
+        return t.getText(0, t.characterCount)
+    except Exception:
+        return ""
+
+def dump_tree(root, fname):
+    with open(os.path.join(SHOTS, fname), "w") as fh:
+        def rec(n, d):
+            if n is None or d > 40:
+                return
+            try:
+                fh.write(f"{'  ' * d}{n.getRoleName()} {label_text(n)!r} showing={showing(n)}\n")
+                for c in n:
+                    rec(c, d + 1)
+            except Exception as e:
+                fh.write(f"{'  ' * d}<error {e}>\n")
+        rec(root, 0)
+
+def find_in(root, role, name, timeout=15):
+    """Like wait_for, but only inside `root`, and matching a node's text as well as its name."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in walk(root):
+            try:
+                if n.getRoleName() == role and label_text(n) == name and showing(n):
+                    return n
+            except Exception:
+                continue
+        time.sleep(0.3)
+    dump_tree(root, "tree-" + re.sub(r"\W+", "-", root.name or "window") + ".txt")
+    raise AssertionError(f"timed out waiting for {role} {name!r} in {root.name!r}")
+
 def click(node):
     """Activate a widget the way assistive technology does: a button's click action, a checkbox's
     toggle, or selecting the list row that contains a label. (GTK 4 reports widget positions
@@ -586,12 +637,11 @@ def main():
             w.writeheader(); w.writerows(rows)
         click(wait_for("toggle button", "Export or Import"))
         click(wait_for("push button", "Import from CSV…", timeout=10))
-        time.sleep(1.5)
-        subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
-        time.sleep(0.3)
-        subprocess.run(["xdotool", "type", "--delay", "10", edited], check=True)
-        time.sleep(0.5)
-        subprocess.run(["xdotool", "key", "Return"], check=True)
+        # Pick the file in the dialog through AT-SPI, not the keyboard: Xvfb has no window manager,
+        # so typed keys go to whichever window is under the pointer, which may not be this dialog.
+        dlg = window("Import results from CSV")
+        click(find_in(dlg, "label", os.path.basename(edited)))
+        click(find_in(dlg, "push button", "Open"))
         want = n_after - 1
         check(f"Import from CSV opens the edited sheet with its selection ({want})",
               wait_for("label", regex=rf"^{want} files? selected" if want else r"^No files selected", timeout=20))

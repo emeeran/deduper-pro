@@ -27,6 +27,15 @@ jobs:
         run: python3 tests/e2e/cli_e2e.py
       - name: App end-to-end (Xvfb + AT-SPI)
         run: ./tests/e2e/run_gui.sh
+        env:
+          E2E_SHOTS: ${{ runner.temp }}/gui-shots
+      - name: Keep the app end-to-end screenshots and log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-e2e-shots
+          path: ${{ runner.temp }}/gui-shots
+          if-no-files-found: ignore
 
   deny:
     runs-on: ubuntu-24.04
