@@ -994,13 +994,13 @@ pub fn import_csv_dialog(app: &Rc<App>) {
 pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
     let s = app.state.borrow();
     let Some(r) = s.result.clone() else { return };
-    let txt = match ext {
-        "csv" => deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded),
-        "html" => deduper_core::report::to_html(&r, Some(&s.sel)),
-        _ => serde_json::to_string_pretty(&*r).unwrap_or_default(),
+    let written = match ext {
+        "csv" => std::fs::write(p, deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded)).map_err(|e| e.to_string()),
+        "html" => std::fs::write(p, deduper_core::report::to_html(&r, Some(&s.sel))).map_err(|e| e.to_string()),
+        _ => deduper_core::report::write_json(&*r, p),
     };
     drop(s);
-    match std::fs::write(p, txt) {
+    match written {
         Ok(()) => app.toast(&format!("Exported to {}", home_relative(p))),
         Err(e) => app.toast(&format!("Could not export: {}", e)),
     }

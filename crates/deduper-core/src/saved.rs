@@ -101,8 +101,7 @@ impl SavedReview {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         let tmp = path.with_extension("json.tmp");
-        let txt = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, txt).map_err(|e| e.to_string())?;
+        crate::report::write_json(self, &tmp)?;
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())
     }
 

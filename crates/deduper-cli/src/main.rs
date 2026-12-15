@@ -579,15 +579,14 @@ fn run() -> Result<i32, String> {
                 eprint!("\r\x1b[K");
             }
             if let Some(j) = &a.json {
-                let s = serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?;
                 if j == "-" {
-                    println!("{}", s);
+                    print_json_pretty(&r)?;
                 } else {
-                    std::fs::write(j, s).map_err(|e| e.to_string())?;
+                    deduper_core::report::write_json(&r, std::path::Path::new(j))?;
                 }
             }
             if a.format.as_deref() == Some("json") && a.json.is_none() {
-                println!("{}", serde_json::to_string_pretty(&r).map_err(|e| e.to_string())?);
+                print_json_pretty(&r)?;
             } else if a.format.as_deref() == Some("csv") {
                 print_csv(&r, &a);
             } else if a.json.as_deref() != Some("-") {
@@ -813,4 +812,12 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// Pretty JSON on standard output, streamed.
+fn print_json_pretty<T: serde::Serialize>(v: &T) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    serde_json::to_writer_pretty(&mut out, v).map_err(|e| e.to_string())?;
+    writeln!(out).map_err(|e| e.to_string())
 }
