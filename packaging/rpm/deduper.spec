@@ -26,6 +26,9 @@ cp -a %{stage}/. %{buildroot}/
 %license /usr/share/doc/deduper/copyright
 
 %changelog
+* Tue Dec 15 2026 Deduper contributors - 0.2.8-1
+- Photo scans use far less memory and run faster (reduced-size JPEG and RAW decoding); leaner thumbnail grid; Import from CSV opens in the last export folder; security updates for zip and SQLite.
+
 * Tue Dec 15 2026 Deduper contributors - 0.2.7-1
 - Faster scans and matching from whole-program optimized release builds.
 

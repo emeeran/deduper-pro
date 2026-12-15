@@ -1,6 +1,6 @@
 # Deduper Pro — Technical Documentation
 
-**Version:** 0.2.7  
+**Version:** 0.2.8  
 **Last updated:** 2026-12-15  
 **Applies to:** the `deduper` CLI, the `deduper-gtk` desktop app, and the `deduper-core` library.
 
