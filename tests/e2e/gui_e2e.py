@@ -107,12 +107,31 @@ def _actions(node):
     except Exception:
         return None, []
 
-def focus_window(title, timeout=10):
-    """Give keyboard focus to the window called `title` (a file dialog). Xvfb runs without a window
-    manager, so keys go to the window under the pointer: move the pointer onto it as well."""
-    subprocess.run(["timeout", str(timeout), "xdotool", "search", "--sync", "--name", title,
-                    "windowfocus", "--sync", "mousemove", "--window", "%1", "200", "150"], check=False)
-    time.sleep(0.3)
+def window(title, timeout=15):
+    """The app's window (a dialog) called `title`."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in walk(app_root()):
+            try:
+                if n.name == title and n.getRoleName() not in ("label", "heading") and n.childCount:
+                    return n
+            except Exception:
+                continue
+        time.sleep(0.3)
+    raise AssertionError(f"window {title!r} did not open")
+
+def find_in(root, role, name, timeout=15):
+    """Like wait_for, but only inside `root`."""
+    end = time.time() + timeout
+    while time.time() < end:
+        for n in walk(root):
+            try:
+                if n.getRoleName() == role and n.name == name and showing(n):
+                    return n
+            except Exception:
+                continue
+        time.sleep(0.3)
+    raise AssertionError(f"timed out waiting for {role} {name!r} in {root.name!r}")
 
 def click(node):
     """Activate a widget the way assistive technology does: a button's click action, a checkbox's
@@ -593,13 +612,11 @@ def main():
             w.writeheader(); w.writerows(rows)
         click(wait_for("toggle button", "Export or Import"))
         click(wait_for("push button", "Import from CSV…", timeout=10))
-        time.sleep(1.5)
-        focus_window("Import results from CSV")
-        subprocess.run(["xdotool", "key", "ctrl+l"], check=True)
-        time.sleep(0.3)
-        subprocess.run(["xdotool", "type", "--delay", "10", edited], check=True)
-        time.sleep(0.5)
-        subprocess.run(["xdotool", "key", "Return"], check=True)
+        # Pick the file in the dialog through AT-SPI, not the keyboard: Xvfb has no window manager,
+        # so typed keys go to whichever window is under the pointer, which may not be this dialog.
+        dlg = window("Import results from CSV")
+        click(find_in(dlg, "label", os.path.basename(edited)))
+        click(find_in(dlg, "push button", "Open"))
         want = n_after - 1
         check(f"Import from CSV opens the edited sheet with its selection ({want})",
               wait_for("label", regex=rf"^{want} files? selected" if want else r"^No files selected", timeout=20))
