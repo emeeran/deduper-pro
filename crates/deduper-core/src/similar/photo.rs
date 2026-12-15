@@ -2,9 +2,10 @@
 use super::hashing::{dhash_9x8, hamming, hamming_256, phash_256, phash_32, star_clusters, BkTree};
 use crate::model::{FileEntry, MediaInfo, Thresholds};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView};
+use image::{DynamicImage, GenericImageView, ImageDecoder};
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::{Condvar, Mutex};
 
 /// The seven other ways a photo can be turned or mirrored, in `PhotoPrint::turned` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +144,12 @@ fn orient(img: DynamicImage, o: u32) -> DynamicImage {
 /// Largest embedded JPEG inside a camera RAW file (every common RAW format carries a full-size or
 /// large preview). Scans the first 64 MiB for JPEG start markers and keeps the largest that decodes.
 pub fn raw_preview(path: &Path) -> Result<DynamicImage, String> {
+    raw_preview_scaled(path, 0).map(|(img, _)| img)
+}
+
+/// [`raw_preview`], decoded at reduced scale (see [`decode_small`]); also returns the preview's
+/// full-size dimensions.
+fn raw_preview_scaled(path: &Path, want: u32) -> Result<(DynamicImage, (u32, u32)), String> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(path).map_err(|e| e.to_string())?.take(64 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
@@ -178,9 +185,15 @@ pub fn raw_preview(path: &Path) -> Result<DynamicImage, String> {
     }
     cands.sort_by_key(|(s, e)| std::cmp::Reverse(e - s));
     for (s, e) in cands.into_iter().take(4) {
-        if let Ok(img) = image::load_from_memory_with_format(&buf[s..e], image::ImageFormat::Jpeg) {
-            if img.width() >= 160 {
-                return Ok(img);
+        let decoded = jpeg_scaled(&buf[s..e], want).or_else(|_| {
+            image::load_from_memory_with_format(&buf[s..e], image::ImageFormat::Jpeg).map(|i| {
+                let d = i.dimensions();
+                (i, d)
+            })
+        });
+        if let Ok((img, full)) = decoded {
+            if full.0 >= 160 {
+                return Ok((img, full));
             }
         }
     }
@@ -188,7 +201,7 @@ pub fn raw_preview(path: &Path) -> Result<DynamicImage, String> {
 }
 
 /// HEIC/HEIF/AVIF through libheif's command-line decoder (or FFmpeg), into a temporary PNG.
-fn heif_decode(path: &Path) -> Result<DynamicImage, String> {
+fn heif_decode(path: &Path) -> Result<(DynamicImage, Share), String> {
     let tmp = super::tools::TempPath::new("png");
     let ok = if let Some(h) = super::tools::heif_convert() {
         std::process::Command::new(h)
@@ -216,24 +229,112 @@ fn heif_decode(path: &Path) -> Result<DynamicImage, String> {
     if !ok || !tmp.0.exists() {
         return Err("HEIC/AVIF decoder not available (install libheif-examples)".into());
     }
-    image::open(&tmp.0).map_err(|e| e.to_string())
+    decode_budgeted(image::ImageReader::open(&tmp.0).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?)
 }
 
-/// Decode any supported photo: built-in codecs, RAW previews, or libheif for HEIC/AVIF.
-pub fn decode(path: &Path) -> Result<DynamicImage, String> {
+/// Bytes of decoded pixels that may be in memory at once, across all threads, for images that
+/// cannot be decoded at reduced size (PNG, TIFF, WebP, HEIC/AVIF, unusual JPEGs). One image bigger
+/// than this still decodes, alone.
+const PIXEL_BUDGET: u64 = 512 << 20;
+
+static BUDGET_USED: Mutex<u64> = Mutex::new(0);
+static BUDGET_FREED: Condvar = Condvar::new();
+
+/// A share of [`PIXEL_BUDGET`], given back when dropped.
+struct Share(u64);
+
+impl Share {
+    fn take(bytes: u64) -> Share {
+        let mut used = BUDGET_USED.lock().unwrap_or_else(|e| e.into_inner());
+        while *used > 0 && *used + bytes > PIXEL_BUDGET {
+            used = BUDGET_FREED.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += bytes;
+        Share(bytes)
+    }
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        *BUDGET_USED.lock().unwrap_or_else(|e| e.into_inner()) -= self.0;
+        BUDGET_FREED.notify_all();
+    }
+}
+
+/// Full-size decode, after waiting for a share of the pixel budget the size of the image.
+fn decode_budgeted<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>) -> Result<(DynamicImage, Share), String> {
+    let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let share = Share::take(decoder.total_bytes());
+    let img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    Ok((img, share))
+}
+
+/// A JPEG decoded at the smallest scale (1/8, 1/4, 1/2 or full) that still reaches `want` pixels
+/// on at least one side; `want` 0 decodes full size. Returns the image and its full-size
+/// dimensions. Fails on JPEGs it does not handle (CMYK, 16-bit), which the caller decodes another way.
+fn jpeg_scaled<R: std::io::Read>(r: R, want: u32) -> Result<(DynamicImage, (u32, u32)), String> {
+    let mut d = jpeg_decoder::Decoder::new(r);
+    d.read_info().map_err(|e| e.to_string())?;
+    let info = d.info().ok_or("no JPEG header")?;
+    let full = (info.width as u32, info.height as u32);
+    let (w, h) = if want > 0 {
+        let side = want.min(u16::MAX as u32) as u16;
+        let (w, h) = d.scale(side, side).map_err(|e| e.to_string())?;
+        (w as u32, h as u32)
+    } else {
+        full
+    };
+    let px = d.decode().map_err(|e| e.to_string())?;
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => image::RgbImage::from_raw(w, h, px).map(DynamicImage::ImageRgb8),
+        jpeg_decoder::PixelFormat::L8 => image::GrayImage::from_raw(w, h, px).map(DynamicImage::ImageLuma8),
+        _ => None,
+    };
+    img.map(|i| (i, full)).ok_or_else(|| "unsupported JPEG pixel format".to_string())
+}
+
+/// Decode with little memory: JPEGs and RAW previews at reduced scale (see [`jpeg_scaled`]),
+/// anything else full size under the shared pixel budget. Returns the image, its full-size
+/// dimensions, and the budget share to hold while the image is in memory.
+fn load(path: &Path, want: u32) -> Result<(DynamicImage, (u32, u32), Option<Share>), String> {
     let ext = crate::category::ext_lower(path);
     if crate::category::is_raw(&ext) {
-        return raw_preview(path);
+        return raw_preview_scaled(path, want).map(|(img, full)| (img, full, None));
     }
+    let with_dims = |(img, share): (DynamicImage, Share)| {
+        let d = img.dimensions();
+        (img, d, Some(share))
+    };
     if matches!(ext.as_str(), "heic" | "heif" | "hif" | "avif") {
-        return heif_decode(path);
+        return heif_decode(path).map(with_dims);
     }
     let reader = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-    match reader.decode() {
-        Ok(i) => Ok(i),
-        // Mislabelled HEIC/AVIF files are common (phones rename them .jpg).
-        Err(e) => heif_decode(path).map_err(|_| e.to_string()),
+    if reader.format() == Some(image::ImageFormat::Jpeg) {
+        let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        if let Ok((img, full)) = jpeg_scaled(BufReader::new(f), want) {
+            return Ok((img, full, None));
+        }
     }
+    match decode_budgeted(reader) {
+        Ok(x) => Ok(with_dims(x)),
+        // Mislabelled HEIC/AVIF files are common (phones rename them .jpg).
+        Err(e) => heif_decode(path).map(with_dims).map_err(|_| e),
+    }
+}
+
+/// Decode any supported photo full size: built-in codecs, RAW previews, or libheif for HEIC/AVIF.
+pub fn decode(path: &Path) -> Result<DynamicImage, String> {
+    load(path, 0).map(|(img, _, _)| img)
+}
+
+/// Decode a photo for a small result (a fingerprint, a thumbnail) without holding a full-size
+/// image: JPEGs and RAW previews decode at the smallest 1/2, 1/4 or 1/8 scale that still reaches
+/// `want` pixels on at least one side, and other formats wait for a share of a pixel budget
+/// shared by all threads, held while `shrink` runs. `shrink` gets the image and its full-size
+/// dimensions; returns what `shrink` made and the full-size dimensions.
+pub fn decode_small<T>(path: &Path, want: u32, shrink: impl FnOnce(DynamicImage, (u32, u32)) -> T) -> Result<(T, (u32, u32)), String> {
+    let (img, full, _share) = load(path, want)?;
+    Ok((shrink(img, full), full))
 }
 
 /// Variance of a 3x3 Laplacian over a grey image: higher is sharper.
@@ -259,12 +360,8 @@ pub fn sharpness(gray: &image::GrayImage) -> f32 {
 /// Fingerprint an image file. Returns the print and media facts.
 pub fn fingerprint(path: &Path) -> Result<(PhotoPrint, MediaInfo), String> {
     let facts = read_exif(path);
-    let mut img = decode(path)?;
-    let (w0, h0) = img.dimensions();
-    // Shrink early: hashing only needs 32x32.
-    if w0 > 512 || h0 > 512 {
-        img = img.thumbnail(256, 256);
-    }
+    // Shrink early: hashing only needs 32x32 (and the detail hash 64x64).
+    let (img, (w0, h0)) = decode_small(path, 512, |img, (w0, h0)| if w0 > 512 || h0 > 512 { img.thumbnail(256, 256) } else { img })?;
     let img = orient(img, facts.orientation);
     let (w, h) = if facts.orientation >= 5 { (h0, w0) } else { (w0, h0) };
     let gray = img.to_luma8();
@@ -411,5 +508,59 @@ mod turn_tests {
         // Prints cached by older versions (without turned or detail hashes) are recomputed.
         assert!(PhotoPrint::from_bytes(&p.to_bytes()[..24]).is_none());
         assert!(PhotoPrint::from_bytes(&p.to_bytes()[..136]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+
+    fn big_scene() -> RgbImage {
+        RgbImage::from_fn(2400, 1600, |x, y| {
+            if x < 700 && y < 500 {
+                Rgb([245, 245, 245])
+            } else {
+                let g = ((x / 7 + y / 5) % 256) as u8;
+                Rgb([g, 255 - g, (x / 10 % 256) as u8])
+            }
+        })
+    }
+
+    #[test]
+    fn large_jpegs_decode_small_and_hash_like_full_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpg = dir.path().join("big.jpg");
+        let png = dir.path().join("big.png");
+        let img = big_scene();
+        img.save(&jpg).unwrap();
+        img.save(&png).unwrap();
+
+        // Scaled: the smallest of 1/8, 1/4, 1/2 that still reaches 512 on a side is 1/4.
+        let (dims, full) = decode_small(&jpg, 512, |i, _| i.dimensions()).unwrap();
+        assert_eq!(full, (2400, 1600));
+        assert_eq!(dims, (600, 400));
+        // Full size when nothing is asked for, and for formats without scaled decoding.
+        assert_eq!(decode(&jpg).unwrap().dimensions(), (2400, 1600));
+        let (dims, full) = decode_small(&png, 512, |i, _| i.dimensions()).unwrap();
+        assert_eq!((dims, full), ((2400, 1600), (2400, 1600)));
+
+        let (a, ma) = fingerprint(&jpg).unwrap();
+        let (b, _) = fingerprint(&png).unwrap();
+        assert_eq!((a.width, a.height, ma.width), (2400, 1600, Some(2400)));
+        assert!(hamming(a.phash, b.phash) <= 4, "phash moved {}", hamming(a.phash, b.phash));
+        assert!(hamming(a.dhash, b.dhash) <= 6, "dhash moved {}", hamming(a.dhash, b.dhash));
+    }
+
+    #[test]
+    fn the_pixel_budget_lets_one_oversized_image_through_and_waits_otherwise() {
+        let big = Share::take(PIXEL_BUDGET * 2);
+        let waiter = std::thread::spawn(|| {
+            let _s = Share::take(1);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!waiter.is_finished(), "a second share must wait while the budget is overdrawn");
+        drop(big);
+        waiter.join().unwrap();
     }
 }
