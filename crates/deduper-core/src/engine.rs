@@ -154,6 +154,9 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     }
     result.errors.extend(ex.errors);
     result.already_linked = ex.linked;
+    for &(i, c) in &ex.categories {
+        files[i].category = c;
+    }
     cache.flush();
 
     // Representatives per inode for media analysis; linked paths are re-attached afterwards.

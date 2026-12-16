@@ -47,7 +47,21 @@ type Key = (u64, u64, u64, i64, i64);
 pub struct Cache {
     conn: Option<Mutex<Connection>>,
     pending: Mutex<Vec<(Key, Kind, Vec<u8>)>>,
-    loaded: Mutex<HashMap<(Key, i64), Vec<u8>>>,
+    /// Preloaded rows: value and when the row was last seen.
+    loaded: Mutex<HashMap<(Key, i64), (Vec<u8>, i64)>>,
+    /// Rows used in this scan whose last-seen time is stale; `flush` brings it up to date.
+    touched: Mutex<Vec<(Key, i64)>>,
+    now: i64,
+}
+
+/// Rows not seen for this long are pruned.
+const KEEP_SECS: i64 = 30 * 86400;
+/// A row used in a scan gets its last-seen time rewritten when it is older than this (not on
+/// every use, so a warm rescan writes almost nothing).
+const REFRESH_SECS: i64 = 7 * 86400;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn key(f: &FileEntry) -> Key {
@@ -56,7 +70,11 @@ fn key(f: &FileEntry) -> Key {
 
 impl Cache {
     pub fn disabled() -> Self {
-        Cache { conn: None, pending: Mutex::new(vec![]), loaded: Mutex::new(HashMap::new()) }
+        Cache::with(None)
+    }
+
+    fn with(conn: Option<Connection>) -> Self {
+        Cache { conn: conn.map(Mutex::new), pending: Mutex::default(), loaded: Mutex::default(), touched: Mutex::default(), now: unix_now() }
     }
 
     pub fn open(path: &Path) -> Self {
@@ -75,7 +93,7 @@ impl Cache {
             Ok(c)
         };
         match open() {
-            Ok(c) => Cache { conn: Some(Mutex::new(c)), pending: Mutex::new(vec![]), loaded: Mutex::new(HashMap::new()) },
+            Ok(c) => Cache::with(Some(c)),
             Err(_) => Cache::disabled(),
         }
     }
@@ -86,18 +104,19 @@ impl Cache {
         let conn = conn.lock().unwrap();
         let wanted: std::collections::HashSet<Key> = files.iter().map(key).collect();
         let mut map = self.loaded.lock().unwrap();
-        if let Ok(mut st) = conn.prepare(&format!("SELECT dev, ino, size, mtime, ctime, kind, value FROM fp WHERE ver = {}", version_sql())) {
+        if let Ok(mut st) = conn.prepare(&format!("SELECT dev, ino, size, mtime, ctime, kind, value, seen FROM fp WHERE ver = {}", version_sql())) {
             let rows = st.query_map([], |r| {
                 Ok((
                     (r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?),
                     r.get::<_, i64>(5)?,
                     r.get::<_, Vec<u8>>(6)?,
+                    r.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 ))
             });
             if let Ok(rows) = rows {
-                for (k, kind, v) in rows.flatten() {
+                for (k, kind, v, seen) in rows.flatten() {
                     if wanted.contains(&k) {
-                        map.insert((k, kind), v);
+                        map.insert((k, kind), (v, seen));
                     }
                 }
             }
@@ -106,7 +125,15 @@ impl Cache {
 
     pub fn get(&self, f: &FileEntry, kind: Kind) -> Option<Vec<u8>> {
         self.conn.as_ref()?;
-        self.loaded.lock().unwrap().get(&(key(f), kind as i64)).cloned()
+        let k = (key(f), kind as i64);
+        let mut loaded = self.loaded.lock().unwrap();
+        let (v, seen) = loaded.get_mut(&k)?;
+        if *seen < self.now - REFRESH_SECS {
+            // Still in use: keep it from being pruned as unseen.
+            *seen = self.now;
+            self.touched.lock().unwrap().push(k);
+        }
+        Some(v.clone())
     }
 
     pub fn put(&self, f: &FileEntry, kind: Kind, value: Vec<u8>) {
@@ -118,11 +145,12 @@ impl Cache {
     pub fn flush(&self) {
         let Some(conn) = &self.conn else { return };
         let mut pending = std::mem::take(&mut *self.pending.lock().unwrap());
-        if pending.is_empty() {
+        let touched = std::mem::take(&mut *self.touched.lock().unwrap());
+        if pending.is_empty() && touched.is_empty() {
             return;
         }
         let mut conn = conn.lock().unwrap();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let now = self.now;
         if let Ok(tx) = conn.transaction() {
             {
                 let mut st =
@@ -133,9 +161,15 @@ impl Cache {
                 for ((d, i, s, m, c), kind, v) in pending.drain(..) {
                     let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, version(kind as i64), v, now]);
                 }
+                if let Ok(mut up) = tx.prepare("UPDATE fp SET seen = ?7 WHERE dev = ?1 AND ino = ?2 AND size = ?3 AND mtime = ?4 AND ctime = ?5 AND kind = ?6")
+                {
+                    for ((d, i, s, m, c), kind) in touched {
+                        let _ = up.execute(params![d as i64, i as i64, s as i64, m, c, kind, now]);
+                    }
+                }
             }
             // Prune rows not refreshed for 30 days, and old algorithm versions.
-            let _ = tx.execute(&format!("DELETE FROM fp WHERE seen < ?1 OR ver != {}", version_sql()), params![now - 30 * 86400]);
+            let _ = tx.execute(&format!("DELETE FROM fp WHERE seen < ?1 OR ver != {}", version_sql()), params![now - KEEP_SECS]);
             let _ = tx.commit();
         };
         // Size cap: past the limit, drop the least recently seen half.
@@ -213,5 +247,29 @@ mod tests {
         let n: i64 =
             rusqlite::Connection::open(&db).unwrap().query_row("SELECT COUNT(*) FROM fp WHERE kind = ?1", params![Kind::Doc as i64], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn rows_in_use_are_not_pruned_as_unseen() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("cache.db");
+        {
+            let c = Cache::open(&db);
+            c.put(&file(1), Kind::Full, vec![1]);
+            c.put(&file(2), Kind::Full, vec![2]);
+            c.flush();
+        }
+        // Both rows were last written 29 days ago.
+        let old = unix_now() - 29 * 86400;
+        rusqlite::Connection::open(&db).unwrap().execute("UPDATE fp SET seen = ?1", params![old]).unwrap();
+        // A scan uses file 1 only. Nothing new is computed, yet the use is recorded.
+        let c = Cache::open(&db);
+        c.preload(&[file(1), file(2)]);
+        assert_eq!(c.get(&file(1), Kind::Full), Some(vec![1]));
+        c.flush();
+        let seen =
+            |ino: i64| -> i64 { rusqlite::Connection::open(&db).unwrap().query_row("SELECT seen FROM fp WHERE ino = ?1", params![ino], |r| r.get(0)).unwrap() };
+        assert!(seen(1) > old + 86400, "a used row kept its old last-seen time");
+        assert_eq!(seen(2), old, "an unused row was touched");
     }
 }
