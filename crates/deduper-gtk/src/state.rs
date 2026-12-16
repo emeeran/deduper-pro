@@ -83,7 +83,7 @@ pub struct State {
     pub min_size: u64,
     pub include_hidden: bool,
     pub strictness: u32, // 0 strict, 1 normal, 2 loose
-    pub result: Option<Rc<ScanResult>>,
+    pub result: Option<Arc<ScanResult>>,
     pub sel: Selection,
     pub rules: Vec<Rule>,
     pub include_similar: bool,
@@ -545,7 +545,7 @@ impl App {
             s.excluded.clear();
             s.folded.clear();
             s.saved_from = None;
-            s.result = Some(Rc::new(r));
+            s.result = Some(Arc::new(r));
             s.filter = None;
             s.search.clear();
         }
@@ -569,7 +569,7 @@ impl App {
             s.excluded = rev.excluded.into_iter().collect();
             s.folded.clear();
             s.include_similar = rev.include_similar;
-            s.result = Some(Rc::new(rev.result));
+            s.result = Some(Arc::new(rev.result));
             s.filter = None;
             s.search.clear();
             s.saved_from = path;

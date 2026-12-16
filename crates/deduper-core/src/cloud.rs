@@ -605,13 +605,14 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     let dest = plan.dest_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n");
     journal.conn.execute("INSERT INTO batch(created, action, dest, state, bytes) VALUES(?1, ?2, ?3, 'running', 0)", params![now(), ACTION_KEY, dest])?;
     let batch_id = journal.conn.last_insert_rowid();
-    let mut rep = ExecReport { batch_id, ..Default::default() };
+    let mut rep = ExecReport { batch_id, reached: plan.ops.len(), ..Default::default() };
     let mut lister = Lister::new();
     let mut manifest: HashMap<PathBuf, String> = HashMap::new();
     for (seq, op) in plan.ops.iter().enumerate() {
         progress(seq, plan.ops.len());
         if cancel.load(Ordering::Relaxed) {
             rep.cancelled = true;
+            rep.reached = seq;
             break;
         }
         let src = op.src.to_string_lossy().into_owned();
