@@ -971,7 +971,21 @@ fn export_button(app: &Rc<App>) -> gtk::MenuButton {
     mb
 }
 
-/// "Import from CSV…": pick a CSV and open it as results.
+thread_local! {
+    /// Folder of the last export or CSV import this session: Import from CSV opens there, so a
+    /// sheet just exported (and edited) is right at hand.
+    static LAST_EXPORT_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_export_dir(p: &std::path::Path) {
+    if let Some(d) = p.parent() {
+        LAST_EXPORT_DIR.with(|l| *l.borrow_mut() = Some(d.to_path_buf()));
+    }
+}
+
+/// "Import from CSV…": pick a CSV and open it as results. Opens in the folder of the last export
+/// or import, else the home folder (not the file dialog's default, Recent files, which only lists
+/// files saved through a dialog).
 pub fn import_csv_dialog(app: &Rc<App>) {
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("CSV files"));
@@ -980,11 +994,13 @@ pub fn import_csv_dialog(app: &Rc<App>) {
     filter.add_mime_type("text/csv");
     let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
-    let dlg = gtk::FileDialog::builder().title("Import results from CSV").modal(true).filters(&filters).build();
+    let start = LAST_EXPORT_DIR.with(|l| l.borrow().clone()).filter(|d| d.is_dir()).unwrap_or_else(glib::home_dir);
+    let dlg = gtk::FileDialog::builder().title("Import results from CSV").modal(true).filters(&filters).initial_folder(&gio::File::for_path(start)).build();
     let app2 = app.clone();
     dlg.open(Some(&app.window), gio::Cancellable::NONE, move |res| {
         if let Ok(f) = res {
             if let Some(p) = f.path() {
+                remember_export_dir(&p);
                 open_saved(&app2, p);
             }
         }
@@ -1001,7 +1017,10 @@ pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
     };
     drop(s);
     match written {
-        Ok(()) => app.toast(&format!("Exported to {}", home_relative(p))),
+        Ok(()) => {
+            remember_export_dir(p);
+            app.toast(&format!("Exported to {}", home_relative(p)));
+        }
         Err(e) => app.toast(&format!("Could not export: {}", e)),
     }
 }

@@ -24,6 +24,13 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.8
+
+- **Photo scans use far less memory and run faster**: JPEGs and camera RAW previews are decoded at a reduced size straight away instead of full size, and other formats share a memory budget instead of all decoding at once. Scanning 48-megapixel photos on 12 cores went from 1.7 GB to under 70 MB and is about 5× faster. Photos are re-analysed once after upgrading.
+- **Leaner thumbnail grid**: thumbnails use the same reduced-size decoding, and only the most recently shown ones are kept in memory.
+- **Import from CSV opens where you exported**: the file dialog starts in the folder of your last export or import (or your home folder), so an edited sheet is right there.
+- **Security updates**: the ZIP and SQLite libraries and other dependencies are updated to versions without the reported vulnerabilities.
+
 ## New in 0.2.7
 
 - **Faster scans and matching**: release builds are now optimized as a whole program, so hashing and comparing files runs faster.
@@ -129,7 +136,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.7_amd64.deb
+sudo apt install ./deduper_0.2.8_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
