@@ -25,7 +25,7 @@ reads while scanning, and it does not change anything until you confirm.
 **From a Debian/Ubuntu package:**
 
 ```sh
-sudo apt install ./deduper_0.2.8_amd64.deb
+sudo apt install ./deduper_0.2.9_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`, so the helper tools are installed too.
@@ -177,6 +177,11 @@ Before anything happens, a confirmation shows:
 - warnings, such as files with other hardlinks or on a snapshotting filesystem.
 
 For a permanent delete of more than 100 files or 10 GB, you must type `DELETE`.
+
+While files are being handled, a **Stop** button appears in the bottom bar. Deduper finishes the
+file in hand, then stops: files already handled stay handled and can be undone from History, and
+the rest are left as they were. (A file stuck on an unresponsive network drive is finished, or
+times out, before the stop takes effect.)
 
 Every file is checked again just before it is touched. Anything that changed since the scan is
 skipped, never forced.

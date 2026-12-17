@@ -22,6 +22,7 @@
   <url type="homepage">https://github.com/emeeran/deduper-pro</url>
   <url type="bugtracker">https://github.com/emeeran/deduper-pro/issues</url>
   <releases>
+    <release version="0.2.9" date="2026-12-17"><description><p>Much faster scans of network shares and spinning disks: files are no longer opened just to tell their type. Small files are read once. Fingerprints still in use stay cached past 30 days. A Stop button halts a running clean-up. Fix Duplicates and Undo no longer copy the scan results, and photo previews are decoded in the background. Saved reports are smaller.</p></description></release>
     <release version="0.2.8" date="2026-12-15"><description><p>Photo scans use far less memory and run faster: JPEGs and RAW previews are decoded at a reduced size. The thumbnail grid keeps only recent thumbnails in memory. Import from CSV opens in the folder of your last export. Security updates for the ZIP and SQLite libraries.</p></description></release>
     <release version="0.2.7" date="2026-12-15"><description><p>Faster scans and matching: the app is now built with whole-program optimization.</p></description></release>
     <release version="0.2.6" date="2026-12-13"><description><p>Fix Duplicates is 10 to 15 times faster on large selections. Mirrored and rotated copies of photos are found. Photos and documents are grouped only when they match directly, so unrelated files no longer end up together, and a long PDF now matches its text or EPUB version.</p></description></release>

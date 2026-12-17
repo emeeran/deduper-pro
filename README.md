@@ -24,6 +24,16 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.2.9
+
+- **Much faster scans of network shares and spinning disks**: files are no longer opened just to tell their type; the extension decides, and only files that may be duplicates (or have no known extension) are read. An exact scan of 5,400 files on a NAS went from 5 minutes to under 10 seconds.
+- **Small files are read once**: files up to 12 KB are fully hashed in the same read as their quick fingerprint.
+- **The fingerprint cache keeps what you still use**: fingerprints reused by a scan are no longer dropped after 30 days, so a monthly scan doesn't re-read everything.
+- **Stop a running clean-up**: a **Stop** button appears while files are moved, trashed, linked or deleted. Files already handled stay handled (and can be undone); the rest are left untouched.
+- **Lighter Fix Duplicates**: the scan results are shared instead of copied when you fix duplicates and when you undo, saving tens of MB on large scans.
+- **Smoother preview**: photos in the preview pane are decoded in the background, so scrolling through photos on a slow drive no longer freezes the window, and HEIC and RAW previews work.
+- **Smaller saved reports**: empty media facts are left out of JSON reports, and reports are written straight to disk.
+
 ## New in 0.2.8
 
 - **Photo scans use far less memory and run faster**: JPEGs and camera RAW previews are decoded at a reduced size straight away instead of full size, and other formats share a memory budget instead of all decoding at once. Scanning 48-megapixel photos on 12 cores went from 1.7 GB to under 70 MB and is about 5× faster. Photos are re-analysed once after upgrading.
@@ -136,7 +146,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.8_amd64.deb
+sudo apt install ./deduper_0.2.9_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.

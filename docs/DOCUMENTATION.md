@@ -1,7 +1,7 @@
 # Deduper Pro — Technical Documentation
 
-**Version:** 0.2.8  
-**Last updated:** 2026-12-15  
+**Version:** 0.2.9  
+**Last updated:** 2026-12-17  
 **Applies to:** the `deduper` CLI, the `deduper-gtk` desktop app, and the `deduper-core` library.
 
 This document describes how Deduper is built and how it behaves. It is the reference for
@@ -189,7 +189,11 @@ Behavior:
 - **Cloud placeholders** are skipped without opening them: a file with zero allocated blocks
   (`st_blocks == 0`) and a size above 4096, or a name ending in `.nextcloud`, `.owncloud` or
   `.icloud`. The count is reported as a note.
-- **Type detection** reads the first 68 bytes and uses magic bytes first, extension second
+- **Type detection** in the walker uses the extension only, so listing a folder opens no file
+  (on a NAS, opening a file costs 10–50× a `stat`). The first 68 bytes are read only for a file
+  whose extension gives no type (`Other`), and only when the scan filters or analyzes by type.
+  Exact candidates are re-typed from their first bytes during the partial hash, which reads them
+  anyway, and the type is cached with the partial hash. Magic bytes win over the extension
   (`category.rs`). A zip container is `Ebook` only when its first entry is
   `application/epub+zip`; other zip-based formats fall back to the extension.
 - **Progress** is reported as files and bytes found during the walk.
@@ -219,7 +223,7 @@ the GUI.
 The pipeline is deliberately cheap before it is thorough:
 
 1. **Size buckets.** Files with a unique size cannot have a duplicate, so they are never read
-   beyond the walker's 68-byte type sniff and never hashed.
+   at all (see type detection above) and never hashed.
 2. **Inode collapse.** Paths that share `(device, inode)` are hardlinks to the same data. They
    are recorded in `scan.already_linked` and one representative per inode goes forward. The
    planner separately skips a hardlink of its keeper with a warning, because removing it frees
@@ -834,11 +838,13 @@ Cache kinds:
 - The key includes `device`, `inode`, `size`, `mtime` and `ctime`. A changed file therefore gets a
   new key and a stale row can never be served.
 - Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `PHOTO_VERSION`
-  (`5`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
+  (`6`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
   matches the fingerprint that changed meaning (`ALGO_VERSION` re-analyzes everything), as
   `CONTRIBUTING.md` requires.
 - `preload` loads every cached row for the scanned files in one pass.
-- Writes are batched and flushed in one transaction. Rows not refreshed for 30 days are pruned.
+- Writes are batched and flushed in one transaction. Rows not seen for 30 days are pruned. A row
+  a scan reuses has its last-seen time refreshed when it is over 7 days old, so rows in use are
+  kept without rewriting the cache on every scan.
 - `MAX_ROWS` is 3,000,000. Above that, the least recently seen half is deleted and the database is
   vacuumed.
 - `cache stats` reports row count and bytes (database + WAL). `cache clear` deletes all rows and
@@ -1307,8 +1313,10 @@ Useful test/dev environment variables:
 
 Design choices that matter:
 
-- A file with a unique size is never hashed (only the walker's 68-byte type sniff touches it).
-- Partial hashing reads at most 12 KiB per candidate.
+- A file with a unique size is never opened, unless its extension is unknown and the scan picks
+  files by type.
+- Partial hashing reads at most 12 KiB per candidate. A file of at most 12 KiB is read whole
+  then, and its full hash is taken from that read.
 - Full BLAKE3 runs only on partial collisions; files ≥ 64 MiB use multithreaded mmap hashing.
 - `posix_fadvise` avoids polluting the page cache with scan reads.
 - HDD and network roots use two readers; HDDs are read in physical on-disk order.
