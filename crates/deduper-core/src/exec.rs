@@ -45,6 +45,9 @@ pub struct ExecReport {
     pub skipped: Vec<(PathBuf, String)>,
     pub failed: Vec<(PathBuf, String)>,
     pub cancelled: bool,
+    /// Operations taken up before the run ended: `plan.ops[reached..]` were never attempted
+    /// (only fewer than all when cancelled), so their files are untouched.
+    pub reached: usize,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -549,7 +552,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     };
     journal.conn.execute("INSERT INTO batch(created, action, dest, state, bytes) VALUES(?1, ?2, ?3, 'running', 0)", params![now(), plan.action.key(), dest])?;
     let batch_id = journal.conn.last_insert_rowid();
-    let mut rep = ExecReport { batch_id, ..Default::default() };
+    let mut rep = ExecReport { batch_id, reached: plan.ops.len(), ..Default::default() };
     // One MANIFEST.jsonl per batch folder (one per drive), opened on first use.
     let mut manifests: std::collections::HashMap<PathBuf, fs::File> = std::collections::HashMap::new();
     // Test hook: abort the process right after the Nth file is changed and before the journal
@@ -606,6 +609,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
             progress(seq, plan.ops.len());
             if cancel.load(Ordering::Relaxed) {
                 rep.cancelled = true;
+                rep.reached = seq;
                 outcomes.extend((seq..end).map(|s| (s, Outcome::NotDone)));
                 break;
             }

@@ -1,6 +1,9 @@
-//! Parallel directory walker. Reads metadata only, plus the first 68 bytes for type sniffing.
+//! Parallel directory walker. Reads metadata only: a file's type comes from its extension. The
+//! first bytes are read only for files whose extension says nothing, and only when the scan picks
+//! files by type. Files that turn out to have a same-size twin are typed by their first bytes
+//! later, when the exact pipeline reads them anyway (see `exact::partial_read`).
 use crate::category;
-use crate::model::{FileEntry, ScanOptions};
+use crate::model::{Category, FileEntry, ScanOptions};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -24,6 +27,8 @@ pub struct Walker<'a> {
     errors: Mutex<Vec<(PathBuf, String)>>,
     visited_dirs: Mutex<HashSet<(u64, u64)>>,
     placeholders: std::sync::Arc<AtomicU64>,
+    /// Read the head of files with an unknown extension (the scan filters or analyzes by type).
+    sniff_unknown: bool,
 }
 
 pub fn build_globset(patterns: &[String]) -> GlobSet {
@@ -54,6 +59,7 @@ impl<'a> Walker<'a> {
             errors: Mutex::new(Vec::new()),
             visited_dirs: Mutex::new(HashSet::new()),
             placeholders: Default::default(),
+            sniff_unknown: !opts.categories.is_empty() || opts.modes.photos || opts.modes.music || opts.modes.videos || opts.modes.documents,
         }
     }
 
@@ -175,9 +181,15 @@ impl<'a> Walker<'a> {
             return;
         }
         crate::engine::pause_point(self.cancel);
-        let mut head = [0u8; 68];
-        let n = fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
-        let category = category::detect(path, &head[..n]);
+        // Opening a file costs far more than listing it on network shares and spinning disks,
+        // so the head is read only when the extension gives no type and the type matters here.
+        let ext = category::ext_lower(path);
+        let mut category = category::by_extension(&ext);
+        if category == Category::Other && self.sniff_unknown {
+            let mut head = [0u8; category::HEAD_LEN];
+            let n = fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            category = category::by_magic(&head[..n], &ext).unwrap_or(category);
+        }
         if !self.opts.categories.is_empty() && !self.opts.categories.contains(&category) {
             return;
         }

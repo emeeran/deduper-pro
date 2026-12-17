@@ -107,6 +107,40 @@ fn move_then_undo_round_trips() {
     assert_eq!(fs::read(d.join("y/a (1).txt")).unwrap(), blob(4, 9_000));
 }
 
+/// Stopping a move part way: files before the stop are moved (and undoable), the rest are never
+/// touched, and `reached` says where the run stopped so the app keeps those files in its results.
+#[test]
+fn cancelled_move_reports_where_it_stopped() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    for i in 0..6u8 {
+        write(&d.join(format!("x/f{i}.bin")), &blob(10 + i, 5_000));
+        write(&d.join(format!("y/f{i} (1).bin")), &blob(10 + i, 5_000));
+    }
+    let r = scan(vec![root(&d.join("x"), false), root(&d.join("y"), false)]);
+    let sel = auto_select(&r, &default_rules(), false);
+    let plan = build_plan(&r, &sel, Action::MoveTo(d.join("dupes-found")), false).unwrap();
+    assert_eq!(plan.ops.len(), 6);
+    let cancel = AtomicBool::new(false);
+    let mut j = Journal::open(&d.join("journal.db")).unwrap();
+    // Stop pressed as the third file comes up: it is not started.
+    let rep = execute(&plan, &mut j, &cancel, &|done, _| {
+        if done == 2 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .unwrap();
+    assert!(rep.cancelled);
+    assert_eq!(rep.reached, 2);
+    assert_eq!(rep.done, 2);
+    for (i, op) in plan.ops.iter().enumerate() {
+        assert_eq!(op.src.exists(), i >= rep.reached, "{}", op.src.display());
+    }
+    let u = undo(&mut j, rep.batch_id).unwrap();
+    assert_eq!(u.restored, 2);
+    assert!(plan.ops.iter().all(|o| o.src.exists()));
+}
+
 #[test]
 fn files_changed_after_scan_are_skipped() {
     let t = tempfile::tempdir().unwrap();

@@ -69,6 +69,17 @@ pub fn detect(path: &Path, head: &[u8]) -> Category {
     by_magic(head, &ext).unwrap_or_else(|| by_extension(&ext))
 }
 
+/// Bytes of the file's head that `detect` looks at.
+pub const HEAD_LEN: usize = 68;
+
+/// A category as one byte (for caches), and back.
+pub fn to_byte(c: Category) -> u8 {
+    Category::ALL.iter().position(|x| *x == c).unwrap_or(Category::ALL.len() - 1) as u8
+}
+pub fn from_byte(b: u8) -> Option<Category> {
+    Category::ALL.get(b as usize).copied()
+}
+
 /// Camera RAW formats (decoded through their embedded JPEG preview).
 pub fn is_raw(ext: &str) -> bool {
     matches!(ext, "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw")

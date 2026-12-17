@@ -163,32 +163,61 @@ pub struct FileEntry {
     pub reference: bool,
     /// Index of the root this file was found under.
     pub root: usize,
-    /// Media facts gathered by analyzers (for display and keeper rules).
-    #[serde(default)]
+    /// Media facts gathered by analyzers (for display and keeper rules). Left out of JSON when
+    /// there are none, which is most files.
+    #[serde(default, skip_serializing_if = "MediaInfo::is_empty")]
     pub media: MediaInfo,
     /// For files on a cloud drive: the provider's checksums as "type:hex" (md5, sha1, quickxor…).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_hashes: Vec<String>,
 }
 
+/// In JSON, absent facts are left out. `metadata_fields` is always written: Deduper 0.2.7 and
+/// older need it to read the file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_s: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bitrate_kbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lossless: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<String>,
     /// Count of non-empty metadata fields (EXIF/ID3/OPF); richer wins ties.
+    #[serde(default)]
     pub metadata_fields: u32,
     /// Photo sharpness (variance of the Laplacian on a 256 px copy); sharper wins among bursts.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpness: Option<f32>,
     /// MusicBrainz recording id from tags, when present.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mbid: Option<String>,
+}
+
+impl MediaInfo {
+    /// No facts at all (the case for most files).
+    pub fn is_empty(&self) -> bool {
+        self.width.is_none()
+            && self.height.is_none()
+            && self.duration_s.is_none()
+            && self.bitrate_kbps.is_none()
+            && self.lossless.is_none()
+            && self.title.is_none()
+            && self.artist.is_none()
+            && self.taken.is_none()
+            && self.metadata_fields == 0
+            && self.sharpness.is_none()
+            && self.mbid.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,5 +353,59 @@ pub fn fmt_size(b: u64) -> String {
         format!("{} B", b)
     } else {
         format!("{:.1} {}", v, U[i])
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+
+    fn entry(media: MediaInfo) -> FileEntry {
+        FileEntry {
+            path: "/x/a.jpg".into(),
+            size: 1,
+            dev: 1,
+            ino: 2,
+            nlink: 1,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            mode: 0o644,
+            category: Category::Photo,
+            reference: false,
+            root: 0,
+            media,
+            remote_hashes: vec![],
+        }
+    }
+
+    /// MediaInfo as Deduper 0.2.7 declared it: `metadata_fields` required.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct OldMediaInfo {
+        width: Option<u32>,
+        title: Option<String>,
+        metadata_fields: u32,
+    }
+
+    #[test]
+    fn empty_media_facts_are_left_out_and_files_still_read_back() {
+        let plain = serde_json::to_string(&entry(MediaInfo::default())).unwrap();
+        assert!(!plain.contains("media") && !plain.contains("null"), "{}", plain);
+        let back: FileEntry = serde_json::from_str(&plain).unwrap();
+        assert!(back.media.is_empty());
+
+        let photo = entry(MediaInfo { width: Some(640), metadata_fields: 0, ..Default::default() });
+        let txt = serde_json::to_string(&photo).unwrap();
+        assert!(!txt.contains("null") && txt.contains("\"metadata_fields\":0"), "{}", txt);
+        let back: FileEntry = serde_json::from_str(&txt).unwrap();
+        assert_eq!(back.media.width, Some(640));
+        // An older Deduper can still read the media block.
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap();
+        let old: OldMediaInfo = serde_json::from_value(v["media"].clone()).unwrap();
+        assert_eq!(old.width, Some(640));
+        // And files written by an older Deduper (every field, nulls included) still read.
+        let old_txt = r#"{"path":"/x/a.jpg","size":1,"dev":1,"ino":2,"nlink":1,"mtime_ns":0,"ctime_ns":0,"mode":420,"category":"photo","reference":false,"root":0,"media":{"width":null,"height":null,"duration_s":null,"bitrate_kbps":null,"lossless":null,"title":null,"artist":null,"taken":null,"metadata_fields":0,"sharpness":null,"mbid":null}}"#;
+        let back: FileEntry = serde_json::from_str(old_txt).unwrap();
+        assert!(back.media.is_empty());
     }
 }

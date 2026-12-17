@@ -5,13 +5,14 @@ use adw::prelude::*;
 use deduper_core::exec::{self, Journal};
 use deduper_core::plan::{build_plan, Action, Plan};
 use deduper_core::rules::{auto_select, set_keeper, Rule, Selection};
-use deduper_core::{fmt_size, Category, FileEntry, MatchKind, ScanResult};
+use deduper_core::{fmt_size, Category, FileEntry, Group, MatchKind, ScanResult};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 mod grid;
 
@@ -35,6 +36,10 @@ struct Ui {
     hero: gtk::Label,
     hero_sub: gtk::Label,
     fix_btn: gtk::Button,
+    /// Shown while a plan is carried out: stops it after the file in hand.
+    stop_btn: gtk::Button,
+    /// Cancel flag of the run in progress.
+    run_cancel: RefCell<Option<Arc<AtomicBool>>>,
     /// Spins while a plan is prepared or carried out.
     busy: gtk::Spinner,
     body_stack: gtk::Stack,
@@ -46,8 +51,10 @@ struct Ui {
     /// "list" or "grid".
     view_stack: gtk::Stack,
     cv: gtk::ColumnView,
-    /// Undo snapshot of the last action: (batch id, result, selection).
-    snapshot: RefCell<Option<(i64, Rc<ScanResult>, Selection)>>,
+    /// Undo snapshot of the last action: (batch id, the results it applies to, their groups and
+    /// selection before the action). Only the groups are kept: the files list never changes, so
+    /// undoing does not need a second copy of the whole scan.
+    snapshot: RefCell<Option<(i64, Weak<ScanResult>, Vec<Group>, Selection)>>,
 }
 
 struct Preview {
@@ -60,6 +67,59 @@ struct Preview {
     open_btn: gtk::Button,
     reveal_btn: gtk::Button,
     current: Cell<Option<(usize, usize)>>,
+    /// Bumped whenever the preview changes; a decoded photo is shown only if it still matches.
+    photo_gen: Rc<Cell<u64>>,
+    /// Photos to decode for the preview, off the window's thread.
+    photo_tx: async_channel::Sender<(u64, PathBuf)>,
+}
+
+/// Largest side of the preview photo.
+const PREVIEW_PX: u32 = 640;
+
+/// One worker decodes preview photos, always the newest request: while the selection moves
+/// quickly through a list (or the file sits on a slow network drive), photos already scrolled
+/// past are skipped instead of decoded side by side.
+fn start_photo_decoder(media: gtk::Box, gen: Rc<Cell<u64>>) -> async_channel::Sender<(u64, PathBuf)> {
+    let (tx, rx) = async_channel::unbounded::<(u64, PathBuf)>();
+    let (dtx, drx) = async_channel::unbounded::<(u64, Option<(u32, u32, Vec<u8>)>)>();
+    std::thread::spawn(move || {
+        while let Ok(mut job) = rx.recv_blocking() {
+            while let Ok(newer) = rx.try_recv() {
+                job = newer;
+            }
+            let px = deduper_core::similar::photo::decode_small(&job.1, PREVIEW_PX, |img, _| img.thumbnail(PREVIEW_PX, PREVIEW_PX).to_rgba8())
+                .ok()
+                .map(|(t, _)| (t.width(), t.height(), t.into_raw()));
+            if dtx.send_blocking((job.0, px)).is_err() {
+                break;
+            }
+        }
+    });
+    glib::spawn_future_local(async move {
+        while let Ok((g, px)) = drx.recv().await {
+            if g != gen.get() {
+                continue;
+            }
+            match px {
+                Some((w, h, rgba)) => {
+                    let tex =
+                        gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(rgba), w as usize * 4);
+                    let pic = gtk::Picture::for_paintable(&tex);
+                    pic.set_content_fit(gtk::ContentFit::Contain);
+                    pic.set_vexpand(true);
+                    pic.set_size_request(-1, 220);
+                    pic.set_hexpand(true);
+                    pic.set_can_shrink(true);
+                    while let Some(c) = media.first_child() {
+                        media.remove(&c);
+                    }
+                    media.append(&pic);
+                }
+                None => clear_media(&media, "image-missing-symbolic"),
+            }
+        }
+    });
+    tx
 }
 
 fn row_of(item: &glib::Object) -> Option<Row> {
@@ -358,6 +418,11 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     center.append(&summary);
     action_bar.set_center_widget(Some(&center));
     action_bar.pack_end(&fix_btn);
+    let stop_btn = gtk::Button::with_label("Stop");
+    stop_btn.add_css_class("pill");
+    stop_btn.set_tooltip_text(Some("Stop after the file being handled now; files already done stay done and can be undone"));
+    stop_btn.set_visible(false);
+    action_bar.pack_end(&stop_btn);
 
     // Preview pane.
     let preview = build_preview();
@@ -374,6 +439,8 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         hero,
         hero_sub,
         fix_btn: fix_btn.clone(),
+        stop_btn: stop_btn.clone(),
+        run_cancel: RefCell::new(None),
         body_stack: body_stack.clone(),
         preview,
         selection: selection.clone(),
@@ -384,6 +451,16 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         cv: cv.clone(),
         snapshot: RefCell::new(None),
     });
+    {
+        let ui = ui.clone();
+        stop_btn.connect_clicked(move |b| {
+            if let Some(c) = ui.run_cancel.borrow().as_ref() {
+                c.store(true, Ordering::Relaxed);
+                b.set_sensitive(false);
+                b.set_label("Stopping…");
+            }
+        });
+    }
 
     // Auto select menu entries.
     let entries: Vec<(&str, Option<Rule>)> = vec![
@@ -1010,13 +1087,13 @@ pub fn import_csv_dialog(app: &Rc<App>) {
 pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
     let s = app.state.borrow();
     let Some(r) = s.result.clone() else { return };
-    let txt = match ext {
-        "csv" => deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded),
-        "html" => deduper_core::report::to_html(&r, Some(&s.sel)),
-        _ => serde_json::to_string_pretty(&*r).unwrap_or_default(),
+    let written = match ext {
+        "csv" => std::fs::write(p, deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded)).map_err(|e| e.to_string()),
+        "html" => std::fs::write(p, deduper_core::report::to_html(&r, Some(&s.sel))).map_err(|e| e.to_string()),
+        _ => deduper_core::report::write_json(&*r, p),
     };
     drop(s);
-    match std::fs::write(p, txt) {
+    match written {
         Ok(()) => {
             remember_export_dir(p);
             app.toast(&format!("Exported to {}", home_relative(p)));
@@ -1616,7 +1693,9 @@ fn build_preview() -> Preview {
     for b in [&open_btn, &reveal_btn, &keep_btn, &compare_btn] {
         b.set_sensitive(false);
     }
-    let p = Preview { root, media, name, facts, keep_btn, compare_btn, open_btn, reveal_btn, current: Cell::new(None) };
+    let photo_gen = Rc::new(Cell::new(0));
+    let photo_tx = start_photo_decoder(media.clone(), photo_gen.clone());
+    let p = Preview { root, media, name, facts, keep_btn, compare_btn, open_btn, reveal_btn, current: Cell::new(None), photo_gen, photo_tx };
     p.open_btn.connect_clicked(|b| {
         if let Some(path) = unsafe { b.data::<PathBuf>("path") } {
             open(unsafe { path.as_ref() });
@@ -1644,6 +1723,7 @@ fn clear_media(media: &gtk::Box, icon: &str) {
 
 fn clear_preview(ui: &Ui) {
     ui.preview.current.set(None);
+    ui.preview.photo_gen.set(ui.preview.photo_gen.get() + 1);
     ui.preview.name.set_text("Select a file to preview it");
     while let Some(c) = ui.preview.facts.first_child() {
         ui.preview.facts.remove(&c);
@@ -1686,6 +1766,7 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         p.compare_btn.set_sensitive(false);
     }
     if !same {
+        p.photo_gen.set(p.photo_gen.get() + 1);
         while let Some(c) = p.media.first_child() {
             p.media.remove(&c);
         }
@@ -1695,19 +1776,10 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         match file.category {
             _ if is_cloud => {}
             Category::Photo => {
-                let pic = gtk::Picture::new();
-                pic.set_content_fit(gtk::ContentFit::Contain);
-                pic.set_vexpand(true);
-                pic.set_size_request(-1, 220);
-                pic.set_hexpand(true);
-                pic.set_can_shrink(true);
-                if let Ok(pb) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file.path, 640, 640, true) {
-                    let tex = gtk::gdk::Texture::for_pixbuf(&pb);
-                    pic.set_paintable(Some(&tex));
-                    p.media.append(&pic);
-                } else {
-                    clear_media(&p.media, "image-missing-symbolic");
-                }
+                // Decoded in the background: reading a large photo (or any photo on a slow or
+                // network drive) here would freeze the window.
+                clear_media(&p.media, "image-x-generic-symbolic");
+                let _ = p.photo_tx.try_send((p.photo_gen.get(), file.path.clone()));
             }
             Category::Video => {
                 // A still frame from FFmpeg instead of GTK's GStreamer player: GTK aborts the whole
@@ -2155,10 +2227,12 @@ fn prepare(r: &ScanResult, sel: &Selection, action: Action) -> Result<Prepared, 
 /// drive would otherwise freeze the window), then asks for confirmation.
 fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
     let action = app.action();
+    // A shared reference, not a copy: the results hold every scanned file, and a copy of a large
+    // scan costs hundreds of megabytes.
     let (r, sel) = {
         let s = app.state.borrow();
         let Some(r) = &s.result else { return };
-        ((**r).clone(), s.sel.clone())
+        (r.clone(), s.sel.clone())
     };
     ui.fix_btn.set_sensitive(false);
     ui.busy.set_visible(true);
@@ -2166,7 +2240,10 @@ fn confirm_fix(app: &Rc<App>, ui: &Rc<Ui>) {
     ui.summary.set_text("Checking the selected files…");
     let (tx, rx) = async_channel::bounded::<Result<Prepared, String>>(1);
     std::thread::spawn(move || {
-        let _ = tx.send_blocking(prepare(&r, &sel, action));
+        let prepared = prepare(&r, &sel, action);
+        // Let go before answering, so the results can later be updated in place without a copy.
+        drop(r);
+        let _ = tx.send_blocking(prepared);
     });
     let (app, ui) = (app.clone(), ui.clone());
     glib::spawn_future_local(async move {
@@ -2316,12 +2393,16 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
     ui.busy.set_visible(true);
     ui.busy.start();
     ui.summary.set_text("Working…");
+    let cancel = Arc::new(AtomicBool::new(false));
+    *ui.run_cancel.borrow_mut() = Some(cancel.clone());
+    ui.stop_btn.set_label("Stop");
+    ui.stop_btn.set_sensitive(true);
+    ui.stop_btn.set_visible(true);
     let (tx, rx) = async_channel::bounded::<Result<exec::ExecReport, String>>(1);
     let (ptx, prx) = async_channel::bounded::<(usize, usize)>(16);
     let plan2 = plan.clone();
     std::thread::spawn(move || {
         let r = Journal::open_default().map_err(|e| e.to_string()).and_then(|mut j| {
-            let cancel = AtomicBool::new(false);
             let rep = exec::execute(&plan2, &mut j, &cancel, &|d, t| {
                 let _ = ptx.try_send((d, t));
             })
@@ -2344,7 +2425,10 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
     let app = app.clone();
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let Ok(res) = rx.recv().await else { return };
+        let res = rx.recv().await;
+        ui.run_cancel.borrow_mut().take();
+        ui.stop_btn.set_visible(false);
+        let Ok(res) = res else { return };
         ui.busy.stop();
         ui.busy.set_visible(false);
         match res {
@@ -2356,39 +2440,39 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
             }
             Ok(rep) => {
                 let not_done: HashSet<PathBuf> = rep.skipped.iter().chain(rep.failed.iter()).map(|(p, _)| p.clone()).collect();
-                let done_files: HashSet<usize> = plan.ops.iter().filter(|o| !not_done.contains(&o.src)).map(|o| o.file).collect();
-                // Snapshot for undo, then drop acted-on files from the results.
+                // Operations past `reached` were never attempted (the run was stopped).
+                let done_files: HashSet<usize> = plan.ops.iter().take(rep.reached).filter(|o| !not_done.contains(&o.src)).map(|o| o.file).collect();
+                // Drop acted-on files from the results, in place: nothing else holds the results
+                // now, so no copy of the whole scan is made. Undo keeps only the old groups.
                 {
-                    let mut s = app.state.borrow_mut();
-                    if let Some(r) = s.result.clone() {
-                        *ui.snapshot.borrow_mut() = Some((rep.batch_id, r.clone(), s.sel.clone()));
-                        let mut nr = (*r).clone();
-                        for g in nr.groups.iter_mut() {
+                    let mut st = app.state.borrow_mut();
+                    let s = &mut *st;
+                    if let Some(arc) = s.result.as_mut() {
+                        let r = Arc::make_mut(arc);
+                        let old_groups = r.groups.clone();
+                        let old_sel = s.sel.clone();
+                        // Keep selection aligned with the surviving groups.
+                        let mut keepers = Vec::new();
+                        let mut new_groups = Vec::new();
+                        for (gi, mut g) in std::mem::take(&mut r.groups).into_iter().enumerate() {
                             let keep: Vec<(usize, u32)> =
                                 g.members.iter().zip(g.exact_sets.iter()).filter(|(m, _)| !done_files.contains(m)).map(|(m, e)| (*m, *e)).collect();
                             g.members = keep.iter().map(|x| x.0).collect();
                             g.exact_sets = keep.iter().map(|x| x.1).collect();
-                        }
-                        // Keep selection aligned with the surviving groups.
-                        let old_groups = r.groups.clone();
-                        let mut keepers = Vec::new();
-                        let mut new_groups = Vec::new();
-                        for (gi, g) in nr.groups.into_iter().enumerate() {
                             if g.members.len() >= 2 {
                                 keepers.push(s.sel.keeper[gi]);
                                 new_groups.push(g);
                             }
                         }
-                        let _ = old_groups;
-                        nr.groups = new_groups;
-                        for (i, g) in nr.groups.iter_mut().enumerate() {
+                        for (i, g) in new_groups.iter_mut().enumerate() {
                             g.id = i;
                         }
+                        r.groups = new_groups;
                         for &f in &done_files {
                             s.sel.marked[f] = false;
                         }
                         s.sel.keeper = keepers;
-                        s.result = Some(Rc::new(nr));
+                        *ui.snapshot.borrow_mut() = Some((rep.batch_id, Arc::downgrade(arc), old_groups, old_sel));
                     }
                 }
                 ui.rebuild(&app);
@@ -2401,7 +2485,11 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                     Action::Hardlink | Action::Symlink => "Linked",
                     Action::Reflink => "Cloned",
                 };
-                let msg = format!("{} {} files · {} freed", verb, rep.done, fmt_size(rep.bytes));
+                let msg = if rep.cancelled {
+                    format!("Stopped: {} {} of {} files · {} freed", verb.to_lowercase(), rep.done, plan.ops.len(), fmt_size(rep.bytes))
+                } else {
+                    format!("{} {} files · {} freed", verb, rep.done, fmt_size(rep.bytes))
+                };
                 let toast = adw::Toast::new(&msg);
                 toast.set_timeout(if staged_delete { 15 } else { 30 });
                 if staged_delete {
@@ -2497,11 +2585,18 @@ fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
         match res {
             Ok(rep) => {
                 let snap = ui.snapshot.borrow_mut().take();
-                if let Some((id, r, sel)) = snap {
+                if let Some((id, weak, groups, sel)) = snap {
                     if id == batch && rep.skipped.is_empty() {
-                        let mut s = app.state.borrow_mut();
-                        s.result = Some(r);
-                        s.sel = sel;
+                        let mut st = app.state.borrow_mut();
+                        let s = &mut *st;
+                        // Only onto the same results (not a scan or review opened since).
+                        if let Some(arc) = s.result.as_mut() {
+                            if weak.upgrade().is_some_and(|w| Arc::ptr_eq(&w, arc)) {
+                                drop(weak);
+                                Arc::make_mut(arc).groups = groups;
+                                s.sel = sel;
+                            }
+                        }
                     }
                 }
                 ui.rebuild(&app);

@@ -1,6 +1,7 @@
 //! Exact duplicate pipeline: size buckets -> inode collapse -> partial xxHash3 -> full BLAKE3.
 use crate::cache::{Cache, Kind};
-use crate::model::{FileEntry, Progress, ScanStats, Stage};
+use crate::category;
+use crate::model::{Category, FileEntry, Progress, ScanStats, Stage};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
@@ -12,24 +13,65 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const BLOCK: usize = 4096;
 const BUF: usize = 1 << 20;
 
+/// What one read of a file's samples gives.
+pub struct HeadRead {
+    /// xxHash3 of the head, tail and (for files > 1 MiB) a middle block: of the whole file when
+    /// it is at most three blocks long.
+    pub partial: u64,
+    /// BLAKE3 of the whole file, when the samples covered all of it.
+    pub full: Option<[u8; 32]>,
+    /// Type from the first bytes and the extension.
+    pub category: Category,
+}
+
 /// xxHash3 of the head, tail and (for files > 1 MiB) a middle block.
 pub fn partial_hash(path: &Path, size: u64) -> std::io::Result<u64> {
+    partial_read(path, size).map(|r| r.partial)
+}
+
+/// Reads a file's samples once: partial hash, type and, for small files, the full hash.
+pub fn partial_read(path: &Path, size: u64) -> std::io::Result<HeadRead> {
     let mut f = File::open(path)?;
-    let mut buf = vec![0u8; BLOCK * 3];
-    let mut n = 0;
+    let ext = category::ext_lower(path);
+    let detect = |head: &[u8]| category::by_magic(&head[..head.len().min(category::HEAD_LEN)], &ext).unwrap_or_else(|| category::by_extension(&ext));
     if size <= (BLOCK * 3) as u64 {
-        f.read_to_end(&mut buf).map(|_| ())?;
-        let data = &buf[BLOCK * 3..];
-        return Ok(xxhash_rust::xxh3::xxh3_64(data));
+        let mut data = Vec::with_capacity(size as usize + 1);
+        f.read_to_end(&mut data)?;
+        // A file that changed since it was listed is hashed again in full, as any other file.
+        let full = (data.len() as u64 == size).then(|| *blake3::hash(&data).as_bytes());
+        return Ok(HeadRead { partial: xxhash_rust::xxh3::xxh3_64(&data), full, category: detect(&data) });
     }
-    n += read_full(&mut f, &mut buf[..BLOCK])?;
+    let mut buf = vec![0u8; BLOCK * 3];
+    let mut n = read_full(&mut f, &mut buf[..BLOCK])?;
+    let category = detect(&buf[..n]);
     if size > 1 << 20 {
         f.seek(SeekFrom::Start(size / 2))?;
         n += read_full(&mut f, &mut buf[n..n + BLOCK])?;
     }
     f.seek(SeekFrom::Start(size - BLOCK as u64))?;
     n += read_full(&mut f, &mut buf[n..n + BLOCK])?;
-    Ok(xxhash_rust::xxh3::xxh3_64(&buf[..n]))
+    Ok(HeadRead { partial: xxhash_rust::xxh3::xxh3_64(&buf[..n]), full: None, category })
+}
+
+/// Type of a file from its first bytes and its extension.
+pub fn sniff(path: &Path) -> std::io::Result<Category> {
+    let mut head = [0u8; category::HEAD_LEN];
+    let n = read_full(&mut File::open(path)?, &mut head)?;
+    Ok(category::detect(path, &head[..n]))
+}
+
+/// Cached partial value: the hash, then the type as one byte (rows from before 0.2.9 have no type).
+fn partial_to_bytes(h: u64, c: Category) -> Vec<u8> {
+    let mut v = h.to_le_bytes().to_vec();
+    v.push(category::to_byte(c));
+    v
+}
+fn partial_from_bytes(v: &[u8]) -> Option<(u64, Option<Category>)> {
+    match v.len() {
+        8 => Some((u64::from_le_bytes(v.try_into().ok()?), None)),
+        9 => Some((u64::from_le_bytes(v[..8].try_into().ok()?), category::from_byte(v[8]))),
+        _ => None,
+    }
 }
 
 fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -97,6 +139,9 @@ pub struct ExactOutput {
     pub groups: Vec<Vec<usize>>,
     /// Groups of file indices that are hardlinks to one inode.
     pub linked: Vec<Vec<usize>>,
+    /// Files whose first bytes, read for the partial hash, give another type than the one the
+    /// walker gave them from the extension.
+    pub categories: Vec<(usize, Category)>,
     pub errors: Vec<(std::path::PathBuf, String)>,
 }
 
@@ -150,12 +195,13 @@ pub fn find_exact(
     let mut flat: Vec<usize> = candidates.iter().flatten().copied().collect();
     if disk_order {
         // Only files that must really be read are put in on-disk order; cached ones cost nothing.
-        let (cached, uncached): (Vec<usize>, Vec<usize>) = flat.iter().partition(|&&i| cache.get(&files[i], Kind::Partial).is_some_and(|v| v.len() == 8));
+        let (cached, uncached): (Vec<usize>, Vec<usize>) =
+            flat.iter().partition(|&&i| cache.get(&files[i], Kind::Partial).is_some_and(|v| partial_from_bytes(&v).is_some()));
         let mut keyed: Vec<(u64, usize)> = uncached.iter().map(|&i| (crate::paths::physical_offset(&files[i].path).unwrap_or(u64::MAX), i)).collect();
         keyed.sort();
         flat = cached.into_iter().chain(keyed.into_iter().map(|(_, i)| i)).collect();
     }
-    let partial: Vec<(usize, Result<u64, String>)> = flat
+    let partial: Vec<(usize, Result<(u64, Option<Category>, Option<[u8; 32]>), String>)> = flat
         .par_iter()
         .map(|&i| {
             crate::engine::pause_point(cancel);
@@ -163,16 +209,27 @@ pub fn find_exact(
                 return (i, Err("cancelled".into()));
             }
             let f = &files[i];
-            let r = if let Some(v) = cache.get(f, Kind::Partial).filter(|v| v.len() == 8) {
+            let r = if let Some((h, mut c)) = cache.get(f, Kind::Partial).and_then(|v| partial_from_bytes(&v)) {
                 hits.fetch_add(1, Ordering::Relaxed);
-                Ok(u64::from_le_bytes(v.try_into().unwrap()))
+                // Rows from older versions carry no type: one with no type from its extension
+                // either gets it from its first bytes, once.
+                if c.is_none() && f.category == Category::Other {
+                    if let Ok(t) = sniff(&f.path) {
+                        cache.put(f, Kind::Partial, partial_to_bytes(h, t));
+                        c = Some(t);
+                    }
+                }
+                Ok((h, c, None))
             } else {
-                let r = partial_hash(&f.path, f.size).map_err(|e| e.to_string());
-                if let Ok(h) = r {
-                    cache.put(f, Kind::Partial, h.to_le_bytes().to_vec());
+                let r = partial_read(&f.path, f.size).map_err(|e| e.to_string());
+                if let Ok(h) = &r {
+                    cache.put(f, Kind::Partial, partial_to_bytes(h.partial, h.category));
+                    if let Some(full) = h.full {
+                        cache.put(f, Kind::Full, full.to_vec());
+                    }
                     bytes.fetch_add((BLOCK * 3).min(f.size as usize) as u64, Ordering::Relaxed);
                 }
-                r
+                r.map(|h| (h.partial, Some(h.category), h.full))
             };
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;
             if d.is_multiple_of(256) {
@@ -189,15 +246,28 @@ pub fn find_exact(
         .collect();
     stats.partial_hashed = flat.len() as u64;
     let mut by_partial: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+    let mut categories = Vec::new();
+    // Full hashes of small files, taken while reading them for the partial hash.
+    let mut read_whole: HashMap<usize, [u8; 32]> = HashMap::new();
     for (i, r) in partial {
         match r {
-            Ok(h) => by_partial.entry((files[i].size, h)).or_default().push(i),
+            Ok((h, c, full)) => {
+                // Hardlinked paths share the content, so they share the type.
+                if let Some(c) = c {
+                    categories.extend(members_of[&i].iter().filter(|&&m| files[m].category != c).map(|&m| (m, c)));
+                }
+                if let Some(full) = full {
+                    read_whole.insert(i, full);
+                }
+                by_partial.entry((files[i].size, h)).or_default().push(i)
+            }
             Err(e) if e != "cancelled" => errors.push((files[i].path.clone(), e)),
             Err(_) => {}
         }
     }
 
-    // 4. Full hash for partial collisions. Small files whose partial hash covered the whole file skip this.
+    // 4. Full hash for partial collisions. Small files were read whole for the partial hash and are
+    // not read again.
     let mut need_full: Vec<usize> = by_partial.values().filter(|v| v.len() > 1).flat_map(|v| v.iter().copied()).collect();
     if disk_order {
         let pos: HashMap<usize, usize> = flat.iter().enumerate().map(|(p, &i)| (i, p)).collect();
@@ -214,7 +284,9 @@ pub fn find_exact(
                 return (i, Err("cancelled".into()));
             }
             let f = &files[i];
-            let r = if let Some(v) = cache.get(f, Kind::Full).filter(|v| v.len() == 32) {
+            let r = if let Some(h) = read_whole.get(&i) {
+                Ok(*h)
+            } else if let Some(v) = cache.get(f, Kind::Full).filter(|v| v.len() == 32) {
                 hits.fetch_add(1, Ordering::Relaxed);
                 Ok(v.try_into().unwrap())
             } else {
@@ -253,5 +325,5 @@ pub fn find_exact(
         })
         .collect();
     groups.sort_by_key(|g| std::cmp::Reverse(files[g[0]].size * (g.len() as u64 - 1)));
-    ExactOutput { groups, linked, errors }
+    ExactOutput { groups, linked, categories, errors }
 }

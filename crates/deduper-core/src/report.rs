@@ -6,6 +6,15 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::PathBuf;
 
+/// Write `value` to `path` as compact JSON, streamed (no copy of the whole text in memory).
+pub fn write_json<T: serde::Serialize + ?Sized>(value: &T, path: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut w = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+    serde_json::to_writer(&mut w, value).map_err(|e| e.to_string())?;
+    w.flush().map_err(|e| e.to_string())?;
+    w.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())
+}
+
 pub fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
