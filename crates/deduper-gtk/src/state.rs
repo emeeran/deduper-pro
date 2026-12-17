@@ -611,7 +611,7 @@ impl App {
         let n = gio::Notification::new("Scan finished");
         n.set_body(Some(&body));
         n.set_icon(&gio::ThemedIcon::new("dev.deduper.Deduper"));
-        n.set_default_action("app.activate-window");
+        n.set_default_action_and_target_value("app.activate-window", Some(&self.window.id().to_variant()));
         gapp.send_notification(Some("scan-done"), &n);
     }
 }

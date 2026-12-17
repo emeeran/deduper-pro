@@ -10,6 +10,7 @@ Type=Application
 Categories=Utility;FileTools;GTK;
 Keywords=duplicate;dupe;clean;space;photos;music;
 StartupNotify=true
+DBusActivatable=true
 StartupWMClass=dev.deduper.Deduper
 Actions=new-scan;
 

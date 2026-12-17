@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=dev.deduper.Deduper
+Exec=/usr/bin/deduper-gtk --gapplication-service

@@ -10,6 +10,8 @@ install: build
 	install -Dm755 target/release/deduper $(PREFIX)/bin/deduper
 	install -Dm755 target/release/deduper-gtk $(PREFIX)/bin/deduper-gtk
 	install -Dm644 data/dev.deduper.Deduper.desktop $(PREFIX)/share/applications/dev.deduper.Deduper.desktop
+	install -Dm644 data/dev.deduper.Deduper.service $(PREFIX)/share/dbus-1/services/dev.deduper.Deduper.service
+	sed -i 's|/usr/bin/deduper-gtk|$(PREFIX)/bin/deduper-gtk|' $(PREFIX)/share/dbus-1/services/dev.deduper.Deduper.service
 	install -Dm644 data/dev.deduper.Deduper.metainfo.xml $(PREFIX)/share/metainfo/dev.deduper.Deduper.metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg $(PREFIX)/share/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg $(PREFIX)/share/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg
@@ -26,6 +28,7 @@ install: build
 
 uninstall:
 	rm -f $(PREFIX)/bin/deduper $(PREFIX)/bin/deduper-gtk $(PREFIX)/share/applications/dev.deduper.Deduper.desktop \
+		$(PREFIX)/share/dbus-1/services/dev.deduper.Deduper.service \
 		$(PREFIX)/share/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg $(PREFIX)/share/icons/hicolor/symbolic/apps/dev.deduper.Deduper-symbolic.svg \
 		$(PREFIX)/share/icons/hicolor/*x*/apps/dev.deduper.Deduper.png $(PREFIX)/share/metainfo/dev.deduper.Deduper.metainfo.xml \
 		$(PREFIX)/lib/systemd/user/deduper-check.service $(PREFIX)/lib/systemd/user/deduper-check.timer $(PREFIX)/share/man/man1/deduper.1 \

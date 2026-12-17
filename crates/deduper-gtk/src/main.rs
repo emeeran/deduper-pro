@@ -52,9 +52,10 @@ fn main() -> glib::ExitCode {
     glib::set_prgname(Some(APP_ID));
     glib::set_application_name("Deduper");
     i18n::init();
-    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE | gio::ApplicationFlags::HANDLES_OPEN).build();
-    app.connect_startup(|_| {
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
+    app.connect_startup(|app| {
         register_icons();
+        add_app_actions(app);
         gtk::Window::set_default_icon_name(APP_ID);
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);
@@ -88,6 +89,31 @@ fn main() -> glib::ExitCode {
         }
     });
     app.run()
+}
+
+/// App-wide actions. The app owns its D-Bus name (it is not NON_UNIQUE), so the desktop can
+/// reach these: the notification's default action and the desktop file's "New Scan" action.
+fn add_app_actions(app: &adw::Application) {
+    // Clicking the scan-done notification brings back the window whose scan finished. If that
+    // window is gone (closed, or the app was started fresh by D-Bus activation), open one.
+    let act = gio::SimpleAction::new("activate-window", Some(glib::VariantTy::UINT32));
+    {
+        let app = app.clone();
+        act.connect_activate(move |_, param| match param.and_then(|v| v.get::<u32>()).and_then(|id| app.window_by_id(id)) {
+            Some(w) => w.present(),
+            None => app.activate(),
+        });
+    }
+    app.add_action(&act);
+    // Desktop file action; with DBusActivatable=true it arrives here instead of running Exec.
+    let act = gio::SimpleAction::new("new-scan", None);
+    {
+        let app = app.clone();
+        act.connect_activate(move |_, _| {
+            build_window(&app);
+        });
+    }
+    app.add_action(&act);
 }
 
 /// Load the bundled icon resource (built by build.rs) and add it to the icon theme.
@@ -230,13 +256,6 @@ fn install_shortcuts(app: &adw::Application, window: &adw::ApplicationWindow, a:
     if let Some(sw) = builder.object::<gtk::ShortcutsWindow>("shortcuts") {
         window.set_help_overlay(Some(&sw));
     }
-    // Activating the scan-done notification brings the window back.
-    let act = gio::SimpleAction::new("activate-window", None);
-    {
-        let w = window.clone();
-        act.connect_activate(move |_, _| w.present());
-    }
-    app.add_action(&act);
     for (action, keys) in [
         ("win.new-scan", &["<Ctrl>n"][..]),
         ("win.start-scan", &["<Ctrl>Return"]),

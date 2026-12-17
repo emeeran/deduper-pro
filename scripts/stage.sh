@@ -8,6 +8,7 @@ install -Dm755 target/release/deduper      "$STAGE/usr/bin/deduper"
 install -Dm755 target/release/deduper-gtk  "$STAGE/usr/bin/deduper-gtk"
 strip --strip-unneeded "$STAGE/usr/bin/deduper" "$STAGE/usr/bin/deduper-gtk"
 install -Dm644 data/dev.deduper.Deduper.desktop      "$STAGE/usr/share/applications/dev.deduper.Deduper.desktop"
+install -Dm644 data/dev.deduper.Deduper.service      "$STAGE/usr/share/dbus-1/services/dev.deduper.Deduper.service"
 install -Dm644 data/dev.deduper.Deduper.metainfo.xml "$STAGE/usr/share/metainfo/dev.deduper.Deduper.metainfo.xml"
 install -Dm644 data/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg \
   "$STAGE/usr/share/icons/hicolor/scalable/apps/dev.deduper.Deduper.svg"
