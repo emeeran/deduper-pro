@@ -160,3 +160,41 @@ fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
     assert_eq!(m.selection.marked_count(), 1);
     assert!(from_csv("name,size\nx,1\n", "bad").is_err());
 }
+
+#[test]
+fn the_saved_list_reads_the_summary_and_still_lists_older_files() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("lib");
+    for i in 0..3u8 {
+        write(&d.join(format!("a/{}.bin", i)), &blob(i, 30_000));
+        write(&d.join(format!("b/{}.bin", i)), &blob(i, 30_000));
+    }
+    let opts = ScanOptions { roots: vec![Root { path: d.clone(), reference: false }], cache_path: None, min_size: 1, ..Default::default() };
+    let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
+    let mut sel = auto_select(&r, &default_rules(), false);
+    let first = r.groups[0].members.iter().copied().find(|&m| sel.marked[m]).unwrap();
+    sel.marked[first] = false;
+    let rev = SavedReview::new(r.clone(), sel.clone(), vec![], false, Some("new".into()));
+    let dir = t.path().join("saved");
+    rev.save(&dir.join("new.json")).unwrap();
+
+    // As written before summaries existed: the same review without one.
+    let mut old: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("new.json")).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("summary");
+    old["title"] = "old".into();
+    old["saved_at"] = (rev.saved_at - 10).into();
+    fs::write(dir.join("old.json"), serde_json::to_string(&old).unwrap()).unwrap();
+
+    let list = saved::list_in(&dir);
+    assert_eq!(list.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["new", "old"]);
+    for info in &list {
+        assert_eq!(info.groups, 3);
+        assert_eq!(info.selected, 2, "{}", info.title);
+        assert_eq!(info.selected_bytes, 60_000);
+        assert_eq!(info.reclaimable, r.reclaimable());
+    }
+    // The summary is only for the list: the review opens as saved.
+    let back = saved::load(&dir.join("new.json")).unwrap();
+    assert_eq!(back.selection.marked, sel.marked);
+    assert_eq!(back.title, "new");
+}

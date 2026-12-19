@@ -6,7 +6,7 @@ use adw::prelude::*;
 use deduper_core::fmt_size;
 use deduper_core::rules::{default_rules, Rule};
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -204,19 +204,51 @@ fn general_page(app: &Rc<App>) -> adw::PreferencesPage {
         .title("Weekly check")
         .description("Once a week, scan your saved folders in the background (read-only) and send a notification when new duplicates take up more than 50 MB.")
         .build();
-    let sw = adw::SwitchRow::builder().title("Check for duplicates every week").active(timer_enabled()).build();
+    let sw = adw::SwitchRow::builder().title("Check for duplicates every week").build();
+    // systemctl runs away from the window's thread: it can stall while the user's session is busy.
+    // The switch waits for its answer; `showing` keeps that from counting as a change.
+    let showing = Rc::new(Cell::new(false));
+    sw.set_sensitive(false);
     if which("systemctl").is_none() {
-        sw.set_sensitive(false);
         sw.set_subtitle("Needs systemd");
+    } else {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(timer_enabled());
+        });
+        let (sw, showing) = (sw.clone(), showing.clone());
+        glib::spawn_future_local(async move {
+            if let Ok(on) = rx.recv().await {
+                showing.set(true);
+                sw.set_active(on);
+                showing.set(false);
+                sw.set_sensitive(true);
+            }
+        });
     }
     {
         let app = app.clone();
         sw.connect_active_notify(move |sw| {
-            app.save_settings();
-            match set_timer(sw.is_active()) {
-                Ok(()) => app.toast(if sw.is_active() { "Weekly check turned on." } else { "Weekly check turned off." }),
-                Err(e) => app.toast(&format!("Could not change the weekly check: {}", e)),
+            if showing.get() {
+                return;
             }
+            app.save_settings();
+            let on = sw.is_active();
+            sw.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(set_timer(on));
+            });
+            let (app, sw) = (app.clone(), sw.clone());
+            glib::spawn_future_local(async move {
+                if let Ok(res) = rx.recv().await {
+                    sw.set_sensitive(true);
+                    match res {
+                        Ok(()) => app.toast(if on { "Weekly check turned on." } else { "Weekly check turned off." }),
+                        Err(e) => app.toast(&format!("Could not change the weekly check: {}", e)),
+                    }
+                }
+            });
         });
     }
     check.add(&sw);

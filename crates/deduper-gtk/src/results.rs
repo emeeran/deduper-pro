@@ -8,7 +8,7 @@ use deduper_core::rules::{auto_select, set_keeper, Rule, Selection};
 use deduper_core::{fmt_size, Category, FileEntry, Group, MatchKind, ScanResult};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1168,21 +1168,34 @@ pub fn import_csv_dialog(app: &Rc<App>) {
 }
 
 pub fn export_to(app: &Rc<App>, p: &std::path::Path, ext: &str) {
-    let s = app.state.borrow();
-    let Some(r) = s.result.clone() else { return };
-    let written = match ext {
-        "csv" => std::fs::write(p, deduper_core::report::to_csv_full(&r, Some(&s.sel), &s.excluded)).map_err(|e| e.to_string()),
-        "html" => std::fs::write(p, deduper_core::report::to_html(&r, Some(&s.sel))).map_err(|e| e.to_string()),
-        _ => deduper_core::report::write_json(&*r, p),
+    let (r, sel, excluded) = {
+        let s = app.state.borrow();
+        let Some(r) = s.result.clone() else { return };
+        (r, s.sel.clone(), s.excluded.clone())
     };
-    drop(s);
-    match written {
-        Ok(()) => {
-            remember_export_dir(p);
-            app.toast(&format!("Exported to {}", home_relative(p)));
+    // Built and written away from the window's thread: a large report, maybe to a slow drive.
+    let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+    let (p, ext) = (p.to_path_buf(), ext.to_string());
+    let p2 = p.clone();
+    std::thread::spawn(move || {
+        let written = match ext.as_str() {
+            "csv" => std::fs::write(&p2, deduper_core::report::to_csv_full(&r, Some(&sel), &excluded)).map_err(|e| e.to_string()),
+            "html" => std::fs::write(&p2, deduper_core::report::to_html(&r, Some(&sel))).map_err(|e| e.to_string()),
+            _ => deduper_core::report::write_json(&*r, &p2),
+        };
+        let _ = tx.send_blocking(written);
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Ok(())) => {
+                remember_export_dir(&p);
+                app.toast(&format!("Exported to {}", home_relative(&p)));
+            }
+            Ok(Err(e)) => app.toast(&format!("Could not export: {}", e)),
+            Err(_) => {}
         }
-        Err(e) => app.toast(&format!("Could not export: {}", e)),
-    }
+    });
 }
 
 fn is_excluded(s: &crate::state::State, r: &ScanResult, g: usize) -> bool {
@@ -1297,7 +1310,7 @@ fn add_group_menu_gestures(app: &Rc<App>, ui: &Rc<Ui>, w: &impl IsA<gtk::Widget>
 
 /// Save the current review (results, selection, keepers, exclusions) to reopen and act on later.
 pub fn save_for_later(app: &Rc<App>) {
-    let rev = {
+    let (r, sel, ex, include_similar) = {
         let s = app.state.borrow();
         let Some(r) = s.result.clone() else {
             drop(s);
@@ -1306,28 +1319,39 @@ pub fn save_for_later(app: &Rc<App>) {
         };
         let mut ex: Vec<usize> = s.excluded.iter().copied().collect();
         ex.sort();
-        deduper_core::saved::SavedReview::new((*r).clone(), s.sel.clone(), ex, s.include_similar, None)
+        (r, s.sel.clone(), ex, s.include_similar)
     };
     let existing = app.state.borrow().saved_from.clone().filter(|p| p.starts_with(deduper_core::saved::saved_dir().unwrap_or_default()));
-    let res = match &existing {
-        Some(p) => rev.save(p).map(|_| p.clone()),
-        None => rev.save_new(),
-    };
-    match res {
-        Ok(p) => {
-            app.state.borrow_mut().saved_from = Some(p);
-            let t = adw::Toast::new(&format!("Saved \"{}\" for later. Open it from History.", rev.title));
-            t.set_timeout(6);
-            t.set_button_label(Some("Show"));
-            let app2 = app.clone();
-            t.connect_button_clicked(move |_| app2.show_history());
-            app.toasts.add_toast(t);
-            if let Some(f) = app.hooks.history_refresh.get() {
-                f();
+    // Written away from the window's thread, from the results the app already holds (no copy).
+    let (tx, rx) = async_channel::bounded::<Result<(PathBuf, String), String>>(1);
+    std::thread::spawn(move || {
+        let title = deduper_core::saved::default_title(&r);
+        let rev = deduper_core::saved::ReviewRef::new(&r, &sel, &ex, include_similar, &title);
+        let res = match &existing {
+            Some(p) => rev.save(p).map(|_| p.clone()),
+            None => rev.save_new(),
+        };
+        let _ = tx.send_blocking(res.map(|p| (p, title.clone())));
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        match rx.recv().await {
+            Ok(Ok((p, title))) => {
+                app.state.borrow_mut().saved_from = Some(p);
+                let t = adw::Toast::new(&format!("Saved \"{}\" for later. Open it from History.", title));
+                t.set_timeout(6);
+                t.set_button_label(Some("Show"));
+                let app2 = app.clone();
+                t.connect_button_clicked(move |_| app2.show_history());
+                app.toasts.add_toast(t);
+                if let Some(f) = app.hooks.history_refresh.get() {
+                    f();
+                }
             }
+            Ok(Err(e)) => app.toast(&format!("Could not save: {}", e)),
+            Err(_) => {}
         }
-        Err(e) => app.toast(&format!("Could not save: {}", e)),
-    }
+    });
 }
 
 /// Open a saved review (or a `deduper scan --json` report), re-checking its files off the main thread.
@@ -2081,8 +2105,11 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
     tv.set_content(Some(&scroll));
     dialog.set_child(Some(&tv));
     let render: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    // Decoded photos by file, kept while the dialog is open so choosing a keeper (which redraws
+    // the cards) does not decode them again.
+    let stills: Rc<RefCell<HashMap<usize, gtk::gdk::Texture>>> = Rc::default();
     let f: Rc<dyn Fn()> = {
-        let (app, ui, body, dialog, render) = (app.clone(), ui.clone(), body.clone(), dialog.clone(), render.clone());
+        let (app, ui, body, dialog, render, stills) = (app.clone(), ui.clone(), body.clone(), dialog.clone(), render.clone(), stills.clone());
         Rc::new(move || {
             while let Some(c) = body.first_child() {
                 body.remove(&c);
@@ -2098,6 +2125,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
             let sizes: HashSet<u64> = grp.members.iter().map(|&m| r.files[m].size).collect();
             let dims: HashSet<(Option<u32>, Option<u32>)> = grp.members.iter().map(|&m| (r.files[m].media.width, r.files[m].media.height)).collect();
             let best_size = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
+            let mut to_decode = Vec::new();
             for &m in &grp.members {
                 let file = &r.files[m];
                 let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -2108,15 +2136,12 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 media.add_css_class("preview-frame");
                 media.set_size_request(300, 240);
                 match file.category {
-                    Category::Photo => match gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&file.path, 900, 900, true) {
-                        Ok(pb) => {
-                            let pic = gtk::Picture::for_paintable(&gtk::gdk::Texture::for_pixbuf(&pb));
-                            pic.set_content_fit(gtk::ContentFit::Contain);
-                            pic.set_vexpand(true);
-                            pic.set_can_shrink(true);
-                            media.append(&pic);
+                    Category::Photo => match stills.borrow().get(&m) {
+                        Some(tex) => media.append(&still_picture(tex)),
+                        None => {
+                            clear_media(&media, "image-x-generic-symbolic");
+                            to_decode.push((m, file.path.clone(), media.downgrade()));
                         }
-                        Err(_) => clear_media(&media, "image-missing-symbolic"),
                     },
                     Category::Video => {
                         clear_media(&media, "video-x-generic-symbolic");
@@ -2261,11 +2286,69 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 card.append(&inner);
                 body.append(&card);
             }
+            if !to_decode.is_empty() {
+                decode_stills(to_decode, stills.clone());
+            }
         })
     };
     *render.borrow_mut() = Some(f.clone());
     f();
     dialog.present(Some(&app.window));
+}
+
+/// A compare card's picture.
+fn still_picture(tex: &gtk::gdk::Texture) -> gtk::Picture {
+    let pic = gtk::Picture::for_paintable(tex);
+    pic.set_content_fit(gtk::ContentFit::Contain);
+    pic.set_vexpand(true);
+    pic.set_can_shrink(true);
+    pic
+}
+
+/// Decode the compare dialog's photos away from the window's thread, one at a time, and put
+/// each into its card and into `stills`. Stops once the cards are gone (the dialog closed).
+fn decode_stills(jobs: Vec<(usize, PathBuf, glib::WeakRef<gtk::Box>)>, stills: Rc<RefCell<HashMap<usize, gtk::gdk::Texture>>>) {
+    const PX: u32 = 900;
+    let paths: Vec<PathBuf> = jobs.iter().map(|j| j.1.clone()).collect();
+    let (tx, rx) = async_channel::bounded::<(usize, Option<(u32, u32, Vec<u8>)>)>(1);
+    std::thread::spawn(move || {
+        for (i, path) in paths.iter().enumerate() {
+            let px = deduper_core::similar::photo::decode_small(path, PX, |img, _| img.thumbnail(PX, PX).to_rgba8())
+                .ok()
+                .map(|(t, _)| (t.width(), t.height(), t.into_raw()));
+            if tx.send_blocking((i, px)).is_err() {
+                break;
+            }
+        }
+    });
+    glib::spawn_future_local(async move {
+        while let Ok((i, px)) = rx.recv().await {
+            let (m, _, media) = &jobs[i];
+            let media = media.upgrade();
+            match px {
+                Some((w, h, rgba)) => {
+                    let tex: gtk::gdk::Texture =
+                        gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(rgba), w as usize * 4)
+                            .upcast();
+                    if let Some(media) = &media {
+                        while let Some(c) = media.first_child() {
+                            media.remove(&c);
+                        }
+                        media.append(&still_picture(&tex));
+                    }
+                    stills.borrow_mut().insert(*m, tex);
+                }
+                None => {
+                    if let Some(media) = &media {
+                        clear_media(media, "image-missing-symbolic");
+                    }
+                }
+            }
+            if jobs.iter().all(|j| j.2.upgrade().is_none()) {
+                break;
+            }
+        }
+    });
 }
 
 /// Everything the confirmation needs, worked out away from the UI thread.
@@ -2647,10 +2730,16 @@ pub fn finish_staged(app: &Rc<App>, batch: i64) {
 
 /// Finish deletes that were still in their undo window when the app last closed.
 pub fn finish_pending_deletes(app: &Rc<App>) {
-    let ids = Journal::open_default().map(|j| j.staged_batches()).unwrap_or_default();
-    for id in ids {
-        finish_staged(app, id);
-    }
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(Journal::open_default().map(|j| j.staged_batches()).unwrap_or_default());
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        for id in rx.recv().await.unwrap_or_default() {
+            finish_staged(&app, id);
+        }
+    });
 }
 
 fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
@@ -2737,15 +2826,14 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
     page.append(&list);
 
     let dummy_ui: Rc<RefCell<Option<Rc<Ui>>>> = Rc::new(RefCell::new(None));
-    let refresh = {
+    let fill = {
         let app = app.clone();
         let list = list.clone();
         let _ = dummy_ui;
-        move || {
+        move |saved: Vec<deduper_core::saved::SavedInfo>, batches: Vec<exec::BatchInfo>| {
             while let Some(c) = saved_list.first_child() {
                 saved_list.remove(&c);
             }
-            let saved = deduper_core::saved::list();
             saved_title.set_visible(!saved.is_empty());
             saved_list.set_visible(!saved.is_empty());
             for sv in saved {
@@ -2798,7 +2886,6 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
             while let Some(c) = list.first_child() {
                 list.remove(&c);
             }
-            let batches = Journal::open_default().map(|j| j.batches(100)).unwrap_or_default();
             if batches.is_empty() {
                 let row = adw::ActionRow::builder().title("Nothing yet").subtitle("Clean-ups you run will appear here.").build();
                 list.append(&row);
@@ -2878,6 +2965,28 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
             }
         }
     };
+    // Saved reviews and the journal are read off the window's thread (a large review on a slow
+    // disk takes a while); only the newest reading is shown.
+    let fill = Rc::new(fill);
+    let generation = Rc::new(Cell::new(0u64));
+    let refresh = move || {
+        let n = generation.get() + 1;
+        generation.set(n);
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let saved = deduper_core::saved::list();
+            let batches = Journal::open_default().map(|j| j.batches(100)).unwrap_or_default();
+            let _ = tx.send_blocking((saved, batches));
+        });
+        let (fill, generation) = (fill.clone(), generation.clone());
+        glib::spawn_future_local(async move {
+            if let Ok((saved, batches)) = rx.recv().await {
+                if generation.get() == n {
+                    fill(saved, batches);
+                }
+            }
+        });
+    };
     refresh();
     let _ = app.hooks.history_refresh.set(Box::new(refresh));
     let clamp = adw::Clamp::builder().maximum_size(860).child(&page).build();
@@ -2935,11 +3044,22 @@ pub fn maybe_prompt_empty(app: &Rc<App>) {
         return;
     }
     let days = deduper_core::paths::stale_days();
-    let Ok(j) = Journal::open_default() else { return };
-    let stale = j.stale_batches(days);
-    if stale.is_empty() {
-        return;
-    }
+    // Off the window's thread: this looks at every moved file, maybe on a network share.
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(Journal::open_default().map(|j| j.stale_batches(days)).unwrap_or_default());
+    });
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(stale) = rx.recv().await {
+            if !stale.is_empty() {
+                prompt_empty(&app, stale, days);
+            }
+        }
+    });
+}
+
+fn prompt_empty(app: &Rc<App>, stale: Vec<exec::StaleBatch>, days: i64) {
     let files: usize = stale.iter().map(|s| s.files).sum();
     let bytes: u64 = stale.iter().map(|s| s.bytes).sum();
     let d = adw::AlertDialog::new(

@@ -30,6 +30,123 @@ pub struct SavedReview {
     pub include_similar: bool,
 }
 
+/// What the saved list shows of a review, written into the file when it is saved so listing
+/// does not have to load every result.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Summary {
+    pub groups: usize,
+    pub selected: usize,
+    pub selected_bytes: u64,
+    pub reclaimable: u64,
+}
+
+impl Summary {
+    fn of(result: &ScanResult, selection: &Selection) -> Summary {
+        Summary {
+            groups: result.groups.len(),
+            selected: selection.marked_count(),
+            selected_bytes: selection.marked_bytes(result),
+            reclaimable: result.reclaimable(),
+        }
+    }
+}
+
+/// A review as written to disk, borrowing its parts, so the app can save the results it shows
+/// without copying them: `SavedReview`'s fields, plus a `Summary` ahead of the results for the
+/// saved list.
+#[derive(Serialize)]
+pub struct ReviewRef<'a> {
+    format: &'static str,
+    version: u32,
+    saved_at: i64,
+    title: &'a str,
+    summary: Summary,
+    result: &'a ScanResult,
+    selection: &'a Selection,
+    excluded: &'a [usize],
+    include_similar: bool,
+}
+
+impl<'a> ReviewRef<'a> {
+    /// A review saved now.
+    pub fn new(result: &'a ScanResult, selection: &'a Selection, excluded: &'a [usize], include_similar: bool, title: &'a str) -> Self {
+        let summary = Summary::of(result, selection);
+        ReviewRef { format: FORMAT, version: 1, saved_at: now(), title, summary, result, selection, excluded, include_similar }
+    }
+
+    /// Write atomically (temp file, then rename).
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        crate::report::write_json(self, &tmp)?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// Save into the saved folder under a new timestamped name; returns the path.
+    pub fn save_new(&self) -> Result<PathBuf, String> {
+        let dir = saved_dir().ok_or("HOME is not set")?;
+        let base = crate::plan::batch_name();
+        let mut p = dir.join(format!("{}.json", base));
+        let mut i = 2;
+        while p.exists() {
+            p = dir.join(format!("{}-{}.json", base, i));
+            i += 1;
+        }
+        self.save(&p)?;
+        Ok(p)
+    }
+}
+
+/// The fields of a saved file read for the saved list; the rest is skipped, not built.
+#[derive(Default, Deserialize)]
+struct Head {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    saved_at: i64,
+    #[serde(default)]
+    summary: Option<Summary>,
+}
+
+/// Read a saved file's fields up to its summary, then stop: `Written` puts the summary ahead of
+/// the results, so the saved list reads a few hundred bytes of each file. Files without one are
+/// read to the end.
+fn read_head(path: &Path) -> Option<Head> {
+    use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+    struct Fields<'a>(&'a mut Head);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a saved review")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<(), A::Error> {
+            while let Some(key) = m.next_key::<String>()? {
+                match key.as_str() {
+                    "format" => self.0.format = m.next_value()?,
+                    "title" => self.0.title = m.next_value()?,
+                    "saved_at" => self.0.saved_at = m.next_value()?,
+                    "summary" => self.0.summary = m.next_value()?,
+                    // Everything the list needs is in hand: leave the rest unread.
+                    _ if self.0.summary.is_some() => return Err(A::Error::custom("stopped after the summary")),
+                    _ => {
+                        m.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut head = Head::default();
+    // Stopping early ends in an error by design; what was read is in `head` either way.
+    let _ = serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_reader(file), Fields(&mut head));
+    Some(head)
+}
+
 /// What opening a review found on disk.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Freshness {
@@ -95,28 +212,33 @@ impl SavedReview {
         SavedReview { format: FORMAT.into(), version: 1, saved_at: now(), title, result, selection, excluded, include_similar }
     }
 
+    /// This review as written to disk.
+    pub fn borrowed(&self) -> ReviewRef<'_> {
+        ReviewRef {
+            format: FORMAT,
+            version: self.version,
+            saved_at: self.saved_at,
+            title: &self.title,
+            summary: self.summary(),
+            result: &self.result,
+            selection: &self.selection,
+            excluded: &self.excluded,
+            include_similar: self.include_similar,
+        }
+    }
+
     /// Write atomically (temp file, then rename).
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        crate::report::write_json(self, &tmp)?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        self.borrowed().save(path)
     }
 
     /// Save into the saved folder under a new timestamped name; returns the path.
     pub fn save_new(&self) -> Result<PathBuf, String> {
-        let dir = saved_dir().ok_or("HOME is not set")?;
-        let base = crate::plan::batch_name();
-        let mut p = dir.join(format!("{}.json", base));
-        let mut i = 2;
-        while p.exists() {
-            p = dir.join(format!("{}-{}.json", base, i));
-            i += 1;
-        }
-        self.save(&p)?;
-        Ok(p)
+        self.borrowed().save_new()
+    }
+
+    pub fn summary(&self) -> Summary {
+        Summary::of(&self.result, &self.selection)
     }
 
     /// Bytes the current selection would free.
@@ -215,16 +337,18 @@ pub fn load(path: &Path) -> Result<SavedReview, String> {
         let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
         return crate::report::from_csv(&txt, &title);
     }
-    let v: serde_json::Value = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper file: {}", e))?;
-    if v.get("format").and_then(|f| f.as_str()) == Some(FORMAT) {
-        let rev: SavedReview = serde_json::from_value(v).map_err(|e| format!("damaged saved review: {}", e))?;
+    // Look at the format first without building the whole document: a large result as a JSON
+    // tree takes several times the memory of the result itself.
+    let head: Head = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper file: {}", e))?;
+    if head.format.as_deref() == Some(FORMAT) {
+        let rev: SavedReview = serde_json::from_str(&txt).map_err(|e| format!("damaged saved review: {}", e))?;
         let ok = rev.selection.marked.len() == rev.result.files.len() && rev.selection.keeper.len() == rev.result.groups.len();
         if !ok {
             return Err("damaged saved review: the selection does not match the results".into());
         }
         return Ok(rev);
     }
-    let r: ScanResult = serde_json::from_value(v).map_err(|e| format!("not a Deduper results file: {}", e))?;
+    let r: ScanResult = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper results file: {}", e))?;
     let sel = auto_select(&r, &default_rules(), false);
     let saved_at =
         std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
@@ -247,21 +371,34 @@ pub struct SavedInfo {
 
 /// Saved reviews in the saved folder, newest first.
 pub fn list() -> Vec<SavedInfo> {
-    let Some(dir) = saved_dir() else { return vec![] };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+    saved_dir().map(|d| list_in(&d)).unwrap_or_default()
+}
+
+/// Saved reviews in `dir`, newest first.
+pub fn list_in(dir: &Path) -> Vec<SavedInfo> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     let mut out: Vec<SavedInfo> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .filter_map(|p| {
-            let rev = load(&p).ok()?;
+            let head = read_head(&p)?;
+            let (title, saved_at, sum) = match head.summary {
+                Some(sum) if head.format.as_deref() == Some(FORMAT) => (head.title, head.saved_at, sum),
+                // Saved before summaries were written, or plain results: load them in full.
+                _ => {
+                    let rev = load(&p).ok()?;
+                    let sum = rev.summary();
+                    (rev.title, rev.saved_at, sum)
+                }
+            };
             Some(SavedInfo {
-                title: rev.title.clone(),
-                saved_at: rev.saved_at,
-                groups: rev.result.groups.len(),
-                selected: rev.selection.marked_count(),
-                selected_bytes: rev.selected_bytes(),
-                reclaimable: rev.result.reclaimable(),
+                title,
+                saved_at,
+                groups: sum.groups,
+                selected: sum.selected,
+                selected_bytes: sum.selected_bytes,
+                reclaimable: sum.reclaimable,
                 path: p,
             })
         })
