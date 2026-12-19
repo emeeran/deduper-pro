@@ -72,6 +72,9 @@ struct Ui {
     /// Lowercased paths of the result the search last ran over, so typing does not lowercase
     /// every path again on each key. The Weak keeps that result's address from being reused.
     lower_paths: RefCell<(std::sync::Weak<ScanResult>, Vec<Box<str>>)>,
+    /// The results the headline was last written for: it depends on them alone, not on the
+    /// selection, and takes passes over every group, so a click does not redo it.
+    headline_for: RefCell<std::sync::Weak<ScanResult>>,
     updating: Cell<bool>,
     summary: gtk::Label,
     hero: gtk::Label,
@@ -362,6 +365,12 @@ impl Ui {
         let bytes = s.sel.marked_bytes(r);
         self.summary.set_text(&if count == 0 { "No files selected".to_string() } else { format!("{} files selected · {}", count, fmt_size(bytes)) });
         self.fix_btn.set_sensitive(count > 0);
+        // Results changed after the headline was written are never taken for the same ones: while
+        // a Weak to them exists, Arc::make_mut moves them and the Weak no longer upgrades.
+        if self.headline_for.borrow().upgrade().is_some_and(|h| Arc::ptr_eq(&h, r)) {
+            return;
+        }
+        *self.headline_for.borrow_mut() = Arc::downgrade(r);
         let dupes: usize = r.groups.iter().map(|g| g.members.len() - 1).sum();
         if r.groups.is_empty() {
             self.body_stack.set_visible_child_name("empty");
@@ -506,6 +515,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         ranges: RefCell::new(Default::default()),
         numbers: RefCell::new(vec![]),
         lower_paths: RefCell::new((std::sync::Weak::new(), vec![])),
+        headline_for: RefCell::new(std::sync::Weak::new()),
         updating: Cell::new(false),
         summary: summary.clone(),
         busy: busy.clone(),
