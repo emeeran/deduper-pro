@@ -31,6 +31,9 @@ struct Ui {
     ranges: RefCell<std::collections::HashMap<usize, (u32, u32)>>,
     /// Display number of each group (odd/even shading).
     shade: RefCell<std::collections::HashMap<usize, bool>>,
+    /// Lowercased paths of the result the search last ran over, so typing does not lowercase
+    /// every path again on each key. The Weak keeps that result's address from being reused.
+    lower_paths: RefCell<(std::sync::Weak<ScanResult>, Vec<Box<str>>)>,
     updating: Cell<bool>,
     summary: gtk::Label,
     hero: gtk::Label,
@@ -178,6 +181,10 @@ impl Ui {
         let mut shades = std::collections::HashMap::new();
         if let Some(r) = &s.result {
             let q = s.search.to_lowercase();
+            let mut lower = self.lower_paths.borrow_mut();
+            if !q.is_empty() && !std::ptr::eq(lower.0.as_ptr(), Arc::as_ptr(r)) {
+                *lower = (Arc::downgrade(r), r.files.iter().map(|f| f.path.to_string_lossy().to_lowercase().into_boxed_str()).collect());
+            }
             let mut n = 0;
             for (gi, g) in r.groups.iter().enumerate() {
                 if let Some(c) = s.filter {
@@ -185,7 +192,7 @@ impl Ui {
                         continue;
                     }
                 }
-                if !q.is_empty() && !g.members.iter().any(|&m| r.files[m].path.to_string_lossy().to_lowercase().contains(&q)) {
+                if !q.is_empty() && !g.members.iter().any(|&m| lower.1[m].contains(q.as_str())) {
                     continue;
                 }
                 n += 1;
@@ -433,6 +440,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         rows: RefCell::new(vec![]),
         ranges: RefCell::new(Default::default()),
         shade: RefCell::new(Default::default()),
+        lower_paths: RefCell::new((std::sync::Weak::new(), vec![])),
         updating: Cell::new(false),
         summary: summary.clone(),
         busy: busy.clone(),
@@ -648,8 +656,9 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     add_text_column(app, &ui, &cv, "Details", false, 4);
 
     let scroll = gtk::ScrolledWindow::builder().child(&cv).vexpand(true).hexpand(true).build();
-    let files_only = gtk::FilterListModel::new(Some(store.clone()), Some(gtk::CustomFilter::new(|o| matches!(row_of(o), Some(Row::File(..))))));
-    let grid_sel = gtk::SingleSelection::new(Some(files_only));
+    // Follows the list only while the grid shows, so a hidden grid costs nothing on each update.
+    let files_only = gtk::FilterListModel::new(None::<gio::ListStore>, Some(gtk::CustomFilter::new(|o| matches!(row_of(o), Some(Row::File(..))))));
+    let grid_sel = gtk::SingleSelection::new(Some(files_only.clone()));
     grid_sel.set_autoselect(false);
     let gv = grid::build(app, &ui, &grid_sel);
     let gscroll = gtk::ScrolledWindow::builder().child(&gv).vexpand(true).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
@@ -661,8 +670,10 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         let vs = ui.view_stack.clone();
         let gv2 = gv.clone();
         let gs = grid_sel.clone();
+        let store2 = store.clone();
         grid_t.connect_toggled(move |t| {
             let on = t.is_active();
+            files_only.set_model(on.then_some(&store2));
             gv2.set_model(if on { Some(&gs) } else { None });
             vs.set_visible_child_name(if on { "grid" } else { "list" });
         });
