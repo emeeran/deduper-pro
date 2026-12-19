@@ -80,10 +80,11 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
             }
         })
         .build();
-    let finished = AtomicBool::new(false);
+    // Dropping `finished` at the end of the scan wakes the watcher at once.
+    let (finished, watch_until) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|sc| {
         // Started before this thread lowers its priority, so it keeps watching on a busy system.
-        sc.spawn(|| watch_memory(&finished));
+        sc.spawn(move || watch_memory(watch_until));
         if low {
             lower_priority();
         }
@@ -91,7 +92,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
             Ok(p) => p.install(|| scan_inner(opts, cancel, progress)),
             Err(_) => scan_inner(opts, cancel, progress),
         };
-        finished.store(true, Ordering::Relaxed);
+        drop(finished);
         r
     })
 }
@@ -134,19 +135,17 @@ fn memory_tight(was: bool, (avail, total, stall): (u64, u64, f32)) -> bool {
     }
 }
 
-/// Watches the system's memory once a second while a scan runs and sets `THROTTLED`.
-fn watch_memory(finished: &AtomicBool) {
+/// Watches the system's memory once a second until the scan ends (`until` disconnects) and sets
+/// `THROTTLED`.
+fn watch_memory(until: std::sync::mpsc::Receiver<()>) {
     let mut tight = false;
-    while !finished.load(Ordering::Relaxed) {
+    loop {
         if let Some(m) = memory_state() {
             tight = memory_tight(tight, m);
             THROTTLED.store(tight, Ordering::Relaxed);
         }
-        for _ in 0..10 {
-            if finished.load(Ordering::Relaxed) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+        if until.recv_timeout(Duration::from_secs(1)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            break;
         }
     }
     THROTTLED.store(false, Ordering::Relaxed);
@@ -225,7 +224,22 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         Some(p) => Cache::open(p),
         None => Cache::disabled(),
     };
-    cache.preload(&files);
+    // Only files the scan can look up: those sharing their size with another (exact matching) and
+    // those the enabled similarity modes analyze. Most of a large tree is neither.
+    let mut per_size: HashMap<u64, u32> = HashMap::new();
+    for f in &files {
+        *per_size.entry(f.size).or_default() += 1;
+    }
+    let m = &opts.modes;
+    let analyzed = |c: Category| match c {
+        Category::Photo => m.photos,
+        Category::Music => m.music,
+        Category::Video => m.videos,
+        Category::Document | Category::Ebook => m.documents,
+        Category::Other => false,
+    };
+    cache.preload(files.iter().filter(|f| per_size[&f.size] > 1 || analyzed(f.category)));
+    drop(per_size);
 
     // 2. Exact pipeline (also used to annotate byte-identical members of similar groups).
     let ex = exact::find_exact(&files, &cache, cancel, &mut result.stats, progress, opts.disk_order);

@@ -51,6 +51,8 @@ pub struct Cache {
     loaded: Mutex<HashMap<(Key, i64), (Vec<u8>, i64)>>,
     /// Rows used in this scan whose last-seen time is stale; `flush` brings it up to date.
     touched: Mutex<Vec<(Key, i64)>>,
+    /// Rows written by `flush`, for `maintain`'s running row count.
+    written: std::sync::atomic::AtomicI64,
     now: i64,
 }
 
@@ -74,7 +76,14 @@ impl Cache {
     }
 
     fn with(conn: Option<Connection>) -> Self {
-        Cache { conn: conn.map(Mutex::new), pending: Mutex::default(), loaded: Mutex::default(), touched: Mutex::default(), now: unix_now() }
+        Cache {
+            conn: conn.map(Mutex::new),
+            pending: Mutex::default(),
+            loaded: Mutex::default(),
+            touched: Mutex::default(),
+            written: Default::default(),
+            now: unix_now(),
+        }
     }
 
     pub fn open(path: &Path) -> Self {
@@ -100,29 +109,47 @@ impl Cache {
         }
     }
 
-    /// Load every cached row for the given files in one pass (fast path for re-scans).
-    pub fn preload(&self, files: &[FileEntry]) {
+    /// Load the cached rows of the given files, before the scan reads any. A scan that wants few of
+    /// the cache's rows looks each file up; one that wants many reads the table once, which costs
+    /// about as much as looking up a thirtieth of its rows (0.23 µs a row against 7.7 µs a file,
+    /// measured on a full cache).
+    pub fn preload<'a>(&self, files: impl IntoIterator<Item = &'a FileEntry>) {
         let Some(conn) = &self.conn else { return };
         let conn = conn.lock().unwrap();
-        let wanted: std::collections::HashSet<Key> = files.iter().map(key).collect();
+        let wanted: std::collections::HashSet<Key> = files.into_iter().map(key).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        // Rows at the last housekeeping; unknown before the first, then read the table.
+        let rows: Option<i64> = conn.query_row("SELECT value FROM meta WHERE key = 'rows'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok());
         let mut map = self.loaded.lock().unwrap();
-        if let Ok(mut st) = conn.prepare(&format!("SELECT dev, ino, size, mtime, ctime, kind, value, seen FROM fp WHERE ver = {}", version_sql())) {
-            let rows = st.query_map([], |r| {
-                Ok((
-                    (r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?),
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, Vec<u8>>(6)?,
-                    r.get::<_, Option<i64>>(7)?.unwrap_or(0),
-                ))
-            });
-            if let Ok(rows) = rows {
-                for (k, kind, v, seen) in rows.flatten() {
-                    if wanted.contains(&k) {
-                        map.insert((k, kind), (v, seen));
+        let ver = version_sql();
+        if rows.is_some_and(|n| (wanted.len() as i64).saturating_mul(LOOKUP_COST) < n) {
+            let sql = format!("SELECT kind, value, seen FROM fp WHERE dev = ?1 AND ino = ?2 AND size = ?3 AND mtime = ?4 AND ctime = ?5 AND ver = {}", ver);
+            let Ok(mut st) = conn.prepare(&sql) else { return };
+            for k in wanted {
+                let Ok(mut found) = st.query(params![k.0 as i64, k.1 as i64, k.2 as i64, k.3, k.4]) else { continue };
+                while let Ok(Some(r)) = found.next() {
+                    if let (Ok(kind), Ok(v), Ok(seen)) = (r.get::<_, i64>(0), r.get::<_, Vec<u8>>(1), r.get::<_, Option<i64>>(2)) {
+                        map.insert((k, kind), (v, seen.unwrap_or(0)));
                     }
                 }
             }
-        };
+            return;
+        }
+        let Ok(mut st) = conn.prepare(&format!("SELECT dev, ino, size, mtime, ctime, kind, value, seen FROM fp WHERE ver = {}", ver)) else { return };
+        let Ok(mut all) = st.query([]) else { return };
+        while let Ok(Some(r)) = all.next() {
+            let k =
+                || -> rusqlite::Result<Key> { Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?)) };
+            // The value is copied out only for rows this scan wants.
+            let Ok(k) = k() else { continue };
+            if wanted.contains(&k) {
+                if let (Ok(kind), Ok(v), Ok(seen)) = (r.get::<_, i64>(5), r.get::<_, Vec<u8>>(6), r.get::<_, Option<i64>>(7)) {
+                    map.insert((k, kind), (v, seen.unwrap_or(0)));
+                }
+            }
+        }
     }
 
     pub fn get(&self, f: &FileEntry, kind: Kind) -> Option<Vec<u8>> {
@@ -161,6 +188,7 @@ impl Cache {
                         Err(_) => return,
                     };
                 for ((d, i, s, m, c), kind, v) in pending.drain(..) {
+                    self.written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = st.execute(params![d as i64, i as i64, s as i64, m, c, kind as i64, version(kind as i64), v, now]);
                 }
                 if let Ok(mut up) = tx.prepare("UPDATE fp SET seen = ?7 WHERE dev = ?1 AND ino = ?2 AND size = ?3 AND mtime = ?4 AND ctime = ?5 AND kind = ?6")
@@ -181,20 +209,35 @@ impl Cache {
     pub fn maintain(&self) {
         let Some(conn) = &self.conn else { return };
         let conn = conn.lock().unwrap();
-        let _ = conn.execute("DELETE FROM fp WHERE seen < ?1", params![self.now - KEEP_SECS]);
+        let mut gone = conn.execute("DELETE FROM fp WHERE seen < ?1", params![self.now - KEEP_SECS]).unwrap_or(0) as i64;
         let versions = format!("{}/{}/{}", ALGO_VERSION, DOC_VERSION, PHOTO_VERSION);
         let pruned: Option<String> = conn.query_row("SELECT value FROM meta WHERE key = 'versions'", [], |r| r.get(0)).ok();
         if pruned.as_deref() != Some(versions.as_str()) {
-            let _ = conn.execute(&format!("DELETE FROM fp WHERE ver != {}", version_sql()), []);
+            gone += conn.execute(&format!("DELETE FROM fp WHERE ver != {}", version_sql()), []).unwrap_or(0) as i64;
             let _ = conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('versions', ?1)", params![versions]);
         }
-        // Counting walks the small `seen` index, not the table.
-        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM fp INDEXED BY fp_seen", [], |r| r.get(0)).unwrap_or(0);
-        if rows > MAX_ROWS {
+        // A running count: the last one, plus rows written, minus rows deleted. It can only run high
+        // (a rewritten row counts again), so the rows are counted for real (walking the `seen`
+        // index) only when it nears the cap, or when there is no last count.
+        let known: Option<i64> = conn.query_row("SELECT value FROM meta WHERE key = 'rows'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok());
+        let written = self.written.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let rows = match known.map(|n| (n + written - gone).max(0)) {
+            Some(n) if n <= MAX_ROWS => n,
+            _ => conn.query_row("SELECT COUNT(*) FROM fp INDEXED BY fp_seen", [], |r| r.get(0)).unwrap_or(0),
+        };
+        let rows = if rows > MAX_ROWS {
             let _ = conn.execute("DELETE FROM fp WHERE rowid IN (SELECT rowid FROM fp ORDER BY seen ASC LIMIT ?1)", params![rows / 2]);
-        }
+            rows - rows / 2
+        } else {
+            rows
+        };
+        // For `preload`, so it can choose without counting.
+        let _ = conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('rows', ?1)", params![rows.to_string()]);
     }
 }
+
+/// A file looked up costs about as much as this many rows read in a pass over the table.
+const LOOKUP_COST: i64 = 32;
 
 /// Rows kept before the cache trims itself (about 1.5 million files' worth, a few hundred MB).
 pub const MAX_ROWS: i64 = 3_000_000;
@@ -287,5 +330,34 @@ mod tests {
             |ino: i64| -> i64 { rusqlite::Connection::open(&db).unwrap().query_row("SELECT seen FROM fp WHERE ino = ?1", params![ino], |r| r.get(0)).unwrap() };
         assert!(seen(1) > old + 86400, "a used row kept its old last-seen time");
         assert_eq!(seen(2), old, "an unused row was touched");
+    }
+
+    #[test]
+    fn few_files_are_looked_up_and_many_read_in_one_pass_with_the_same_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("cache.db");
+        {
+            let c = Cache::open(&db);
+            for ino in 1..=200 {
+                c.put(&file(ino), Kind::Full, vec![ino as u8]);
+                c.put(&file(ino), Kind::Media, vec![1, ino as u8]);
+            }
+            c.flush();
+            c.maintain();
+        }
+        // An older build's document print for file 1 must be skipped either way.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute("INSERT INTO fp VALUES(1, 1, 10, 0, 0, ?1, ?2, x'09', 0)", params![Kind::Doc as i64, DOC_VERSION - 1])
+            .unwrap();
+        for wanted in [vec![file(1), file(7)], (1..=200).map(file).collect::<Vec<_>>()] {
+            let c = Cache::open(&db);
+            c.preload(&wanted);
+            assert_eq!(c.get(&file(1), Kind::Full), Some(vec![1]));
+            assert_eq!(c.get(&file(7), Kind::Media), Some(vec![1, 7]));
+            assert_eq!(c.get(&file(1), Kind::Doc), None, "an old document print was used");
+            assert_eq!(c.get(&file(999), Kind::Full), None);
+            assert_eq!(c.loaded.lock().unwrap().len(), wanted.len() * 2, "rows of files not asked for were loaded");
+        }
     }
 }
