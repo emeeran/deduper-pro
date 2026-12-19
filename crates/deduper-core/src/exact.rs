@@ -5,7 +5,7 @@ use crate::model::{Category, FileEntry, Progress, ScanStats, Stage};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,32 +31,41 @@ pub fn partial_hash(path: &Path, size: u64) -> std::io::Result<u64> {
 
 /// Reads a file's samples once: partial hash, type and, for small files, the full hash.
 pub fn partial_read(path: &Path, size: u64) -> std::io::Result<HeadRead> {
-    let mut f = File::open(path)?;
     let ext = category::ext_lower(path);
     let detect = |head: &[u8]| category::by_magic(&head[..head.len().min(category::HEAD_LEN)], &ext).unwrap_or_else(|| category::by_extension(&ext));
     if size <= (BLOCK * 3) as u64 {
-        let mut data = Vec::with_capacity(size as usize + 1);
-        f.read_to_end(&mut data)?;
+        // Sized from the walk (no fstat); one byte more shows a file that grew since.
+        let mut data = vec![0u8; size as usize + 1];
+        let n = read_full(&mut File::open(path)?, &mut data)?;
+        data.truncate(n);
         // A file that changed since it was listed is hashed again in full, as any other file.
         let full = (data.len() as u64 == size).then(|| *blake3::hash(&data).as_bytes());
         return Ok(HeadRead { partial: xxhash_rust::xxh3::xxh3_64(&data), full, category: detect(&data) });
     }
+    let f = open_for_samples(path)?;
     let mut buf = vec![0u8; BLOCK * 3];
-    let mut n = read_full(&mut f, &mut buf[..BLOCK])?;
+    let mut n = read_full_at(&f, &mut buf[..BLOCK], 0)?;
     let category = detect(&buf[..n]);
     if size > 1 << 20 {
-        f.seek(SeekFrom::Start(size / 2))?;
-        n += read_full(&mut f, &mut buf[n..n + BLOCK])?;
+        n += read_full_at(&f, &mut buf[n..n + BLOCK], size / 2)?;
     }
-    f.seek(SeekFrom::Start(size - BLOCK as u64))?;
-    n += read_full(&mut f, &mut buf[n..n + BLOCK])?;
+    n += read_full_at(&f, &mut buf[n..n + BLOCK], size - BLOCK as u64)?;
     Ok(HeadRead { partial: xxhash_rust::xxh3::xxh3_64(&buf[..n]), full: None, category })
+}
+
+/// Opens a file to read a few small pieces of it, with readahead off: the kernel would otherwise
+/// read on past each piece, several times its size on a local disk and up to the mount's `rsize`
+/// (often 4 MiB) on a network share.
+pub fn open_for_samples(path: &Path) -> std::io::Result<File> {
+    let f = File::open(path)?;
+    fadvise(&f, libc::POSIX_FADV_RANDOM);
+    Ok(f)
 }
 
 /// Type of a file from its first bytes and its extension.
 pub fn sniff(path: &Path) -> std::io::Result<Category> {
     let mut head = [0u8; category::HEAD_LEN];
-    let n = read_full(&mut File::open(path)?, &mut head)?;
+    let n = read_full_at(&open_for_samples(path)?, &mut head, 0)?;
     Ok(category::detect(path, &head[..n]))
 }
 
@@ -78,6 +87,20 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut off = 0;
     while off < buf.len() {
         let r = f.read(&mut buf[off..])?;
+        if r == 0 {
+            break;
+        }
+        off += r;
+    }
+    Ok(off)
+}
+
+/// Fills `buf` from `offset` (fewer bytes at the end of the file), without moving the file position.
+fn read_full_at(f: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut off = 0;
+    while off < buf.len() {
+        let r = f.read_at(&mut buf[off..], offset + off as u64)?;
         if r == 0 {
             break;
         }

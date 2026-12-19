@@ -187,7 +187,7 @@ impl<'a> Walker<'a> {
         let mut category = category::by_extension(&ext);
         if category == Category::Other && self.sniff_unknown {
             let mut head = [0u8; category::HEAD_LEN];
-            let n = fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            let n = crate::exact::open_for_samples(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
             category = category::by_magic(&head[..n], &ext).unwrap_or(category);
         }
         if !self.opts.categories.is_empty() && !self.opts.categories.contains(&category) {

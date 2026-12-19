@@ -99,22 +99,32 @@ pub fn drive_kind(path: &Path) -> DriveKind {
             const FUSE: u64 = 0x6573_5546;
             const CEPH: u64 = 0x00C3_6400;
             const AFS: u64 = 0x5346_414F;
-            if matches!(t, NFS | SMB | SMB2 | CIFS | FUSE | CEPH | AFS) {
+            if matches!(t, NFS | SMB | SMB2 | CIFS | CEPH | AFS) {
+                return DriveKind::Network;
+            }
+            // FUSE over a disk of this machine (fuseblk: ntfs-3g, exfat-fuse) has a block device
+            // and is judged by that disk below; other FUSE file systems (sshfs, rclone) are remote.
+            if t == FUSE && !std::fs::metadata(&p).is_ok_and(|m| block_device_dir(m.dev()).exists()) {
                 return DriveKind::Network;
             }
         }
     }
     let Ok(md) = std::fs::metadata(&p) else { return DriveKind::Unknown };
     let dev = md.dev();
-    let (maj, min) = (libc::major(dev), libc::minor(dev));
     // /sys/dev/block/MAJ:MIN is the partition; its queue lives on the parent disk.
-    let base = PathBuf::from(format!("/sys/dev/block/{}:{}", maj, min));
+    let base = block_device_dir(dev);
     for q in [base.join("queue/rotational"), base.join("../queue/rotational")] {
         if let Ok(v) = std::fs::read_to_string(&q) {
             return if v.trim() == "1" { DriveKind::Hdd } else { DriveKind::Ssd };
         }
     }
     DriveKind::Unknown
+}
+
+/// The sysfs directory of the block device behind a file system's device number (missing for
+/// file systems with no disk of their own).
+fn block_device_dir(dev: u64) -> PathBuf {
+    PathBuf::from(format!("/sys/dev/block/{}:{}", libc::major(dev), libc::minor(dev)))
 }
 
 fn statfs_type(path: &Path) -> Option<u64> {
