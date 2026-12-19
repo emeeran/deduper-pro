@@ -138,37 +138,76 @@ pub fn fp_similarity(a: &[u32], b: &[u32]) -> f32 {
     ((best - 0.5) * 2.0).clamp(0.0, 1.0)
 }
 
+/// Whether a fingerprint says anything: silence and steady tones give a few values over and
+/// over, and would match every other silent or steady track.
+fn informative(fp: &[u32]) -> bool {
+    let mut v = fp.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    v.len() >= 16.max(fp.len() / 10)
+}
+
 pub fn cluster(items: &[(usize, AudioPrint)], th: &Thresholds) -> Vec<(Vec<usize>, u8)> {
+    use rayon::prelude::*;
     let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| items[a].1.duration.partial_cmp(&items[b].1.duration).unwrap_or(std::cmp::Ordering::Equal));
-    let mut dsu = super::hashing::Dsu::new(items.len());
-    let mut worst = vec![1f32; items.len()];
-    for (pos, &a) in order.iter().enumerate() {
-        let pa = &items[a].1;
-        for &b in &order[pos + 1..] {
-            let pb = &items[b].1;
-            if pb.duration - pa.duration > th.audio_duration_s {
-                break; // sorted by duration: nothing further can match
-            }
-            let sim = if !pa.fp.is_empty() && !pb.fp.is_empty() {
-                fp_similarity(&pa.fp, &pb.fp)
-            } else if !pa.tag_key.is_empty() && pa.tag_key == pb.tag_key {
-                0.9
-            } else {
-                0.0
-            };
-            if sim >= th.audio_similarity {
-                dsu.union(a, b);
-                worst[a] = worst[a].min(sim);
-                worst[b] = worst[b].min(sim);
-            }
-        }
-    }
-    dsu.clusters()
-        .into_iter()
-        .map(|c| {
-            let w = c.iter().map(|&k| worst[k]).fold(1f32, f32::min);
-            (c.iter().map(|&k| items[k].0).collect(), (w * 100.0).round() as u8)
+    order.sort_by(|&a, &b| items[a].1.duration.total_cmp(&items[b].1.duration));
+    let useful: Vec<bool> = items.iter().map(|(_, p)| informative(&p.fp)).collect();
+    let edges: Vec<(usize, usize, u8)> = (0..order.len())
+        .into_par_iter()
+        .flat_map_iter(|pos| {
+            let a = order[pos];
+            let pa = &items[a].1;
+            let useful = &useful;
+            order[pos + 1..]
+                .iter()
+                .take_while(move |&&b| items[b].1.duration - pa.duration <= th.audio_duration_s) // sorted by duration
+                .filter_map(move |&b| {
+                    let pb = &items[b].1;
+                    let sim = if useful[a] && useful[b] {
+                        fp_similarity(&pa.fp, &pb.fp)
+                    } else if !pa.tag_key.is_empty() && pa.tag_key == pb.tag_key {
+                        0.9
+                    } else {
+                        0.0
+                    };
+                    (sim >= th.audio_similarity).then(|| (a, b, (sim * 100.0).round() as u8))
+                })
         })
-        .collect()
+        .collect();
+    // Every member must match its group's centre directly (no chains of near-misses).
+    super::hashing::star_clusters(items.len(), &edges).into_iter().map(|(c, s)| (c.iter().map(|&k| items[k].0).collect(), s)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn print(duration: f32, fp: Vec<u32>, tag: &str) -> AudioPrint {
+        AudioPrint { duration, fp, tag_key: tag.into() }
+    }
+
+    #[test]
+    fn silent_tracks_do_not_match_each_other() {
+        let th = Thresholds::default();
+        let silence = vec![0x5555_5555u32; 900];
+        let groups = cluster(&[(0, print(180.0, silence.clone(), "")), (1, print(181.0, silence, ""))], &th);
+        assert!(groups.is_empty(), "{:?}", groups);
+    }
+
+    #[test]
+    fn a_silent_track_still_matches_by_its_tags() {
+        let th = Thresholds::default();
+        let silence = vec![0u32; 900];
+        let groups = cluster(&[(0, print(180.0, silence.clone(), "artist|intro")), (1, print(180.5, silence, "artist|intro"))], &th);
+        assert_eq!(groups.len(), 1);
+    }
+
+    #[test]
+    fn the_same_recording_matches() {
+        let th = Thresholds::default();
+        let fp: Vec<u32> = (0..900u32).map(|i| i.wrapping_mul(2_654_435_761)).collect();
+        let groups = cluster(&[(0, print(200.0, fp.clone(), "")), (1, print(200.2, fp, ""))], &th);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1, 100);
+    }
 }

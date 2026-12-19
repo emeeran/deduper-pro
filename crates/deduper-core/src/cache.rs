@@ -15,20 +15,22 @@ pub const DOC_VERSION: i64 = 4;
 /// Media rows of photos are recomputed with them.
 pub const PHOTO_VERSION: i64 = 6;
 
+/// Bump when only video fingerprints change (4: frames that failed to decode or show nothing,
+/// such as black screens, are marked instead of hashed or left out).
+pub const VIDEO_VERSION: i64 = 4;
+
+/// Kinds whose prints carry their own version; every other kind uses `ALGO_VERSION`.
+const OWN_VERSIONS: [(Kind, i64); 3] = [(Kind::Doc, DOC_VERSION), (Kind::Photo, PHOTO_VERSION), (Kind::Video, VIDEO_VERSION)];
+
 /// The version a row of this kind must carry to be used.
 pub fn version(kind: i64) -> i64 {
-    if kind == Kind::Doc as i64 {
-        DOC_VERSION
-    } else if kind == Kind::Photo as i64 {
-        PHOTO_VERSION
-    } else {
-        ALGO_VERSION
-    }
+    OWN_VERSIONS.iter().find(|(k, _)| *k as i64 == kind).map_or(ALGO_VERSION, |&(_, v)| v)
 }
 
-/// SQL for `version(kind)` (keep in step with it).
+/// `version(kind)` in SQL, from the same table.
 fn version_sql() -> String {
-    format!("CASE kind WHEN {} THEN {} WHEN {} THEN {} ELSE {} END", Kind::Doc as i64, DOC_VERSION, Kind::Photo as i64, PHOTO_VERSION, ALGO_VERSION)
+    let cases: String = OWN_VERSIONS.iter().map(|&(k, v)| format!(" WHEN {} THEN {}", k as i64, v)).collect();
+    format!("CASE kind{} ELSE {} END", cases, ALGO_VERSION)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -210,7 +212,7 @@ impl Cache {
         let Some(conn) = &self.conn else { return };
         let conn = conn.lock().unwrap();
         let mut gone = conn.execute("DELETE FROM fp WHERE seen < ?1", params![self.now - KEEP_SECS]).unwrap_or(0) as i64;
-        let versions = format!("{}/{}/{}", ALGO_VERSION, DOC_VERSION, PHOTO_VERSION);
+        let versions = version_sql();
         let pruned: Option<String> = conn.query_row("SELECT value FROM meta WHERE key = 'versions'", [], |r| r.get(0)).ok();
         if pruned.as_deref() != Some(versions.as_str()) {
             gone += conn.execute(&format!("DELETE FROM fp WHERE ver != {}", version_sql()), []).unwrap_or(0) as i64;
