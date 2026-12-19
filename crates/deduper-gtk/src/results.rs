@@ -24,13 +24,51 @@ enum Row {
     File(usize, usize),
 }
 
+/// Cells on screen and how to draw each. The list keeps its row objects across updates and
+/// changes what they hold (new objects would make GTK build every row widget again), but GTK
+/// draws a cell again only when its object changes, so updates redraw the bound cells here.
+#[derive(Default)]
+struct Bound(RefCell<std::collections::HashMap<usize, (glib::WeakRef<gtk::ListItem>, Rc<dyn Fn(&gtk::ListItem)>)>>);
+
+impl Bound {
+    /// Draw `factory`'s cells with `draw`, keeping track of the ones on screen.
+    fn attach(self: &Rc<Self>, factory: &gtk::SignalListItemFactory, draw: impl Fn(&gtk::ListItem) + 'static) {
+        let draw: Rc<dyn Fn(&gtk::ListItem)> = Rc::new(draw);
+        let me = self.clone();
+        factory.connect_bind(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            me.0.borrow_mut().insert(obj.as_ptr() as usize, (item.downgrade(), draw.clone()));
+            draw(item);
+        });
+        let me = self.clone();
+        factory.connect_unbind(move |_, obj| {
+            me.0.borrow_mut().remove(&(obj.as_ptr() as usize));
+        });
+    }
+
+    /// Draw again the cells on screen whose row passes `which`.
+    fn redraw(&self, which: impl Fn(Row) -> bool) {
+        let cells: Vec<(gtk::ListItem, Rc<dyn Fn(&gtk::ListItem)>)> = self.0.borrow().values().filter_map(|(w, d)| Some((w.upgrade()?, d.clone()))).collect();
+        for (item, draw) in cells {
+            if item.item().and_then(|o| row_of(&o)).is_some_and(&which) {
+                draw(&item);
+            }
+        }
+    }
+}
+
 struct Ui {
     store: gio::ListStore,
+    /// The objects in `store`, in order. Each holds the row shown at its place.
+    items: RefCell<Vec<glib::BoxedAnyObject>>,
     rows: RefCell<Vec<Row>>,
+    bound: Rc<Bound>,
+    /// Keeps only file rows, for the grid.
+    files_filter: gtk::CustomFilter,
     /// group index -> (first row, row count)
     ranges: RefCell<std::collections::HashMap<usize, (u32, u32)>>,
-    /// Display number of each group (odd/even shading).
-    shade: RefCell<std::collections::HashMap<usize, bool>>,
+    /// Display number of each group, 0 when it is not listed (odd numbers are shaded).
+    numbers: RefCell<Vec<u32>>,
     /// Lowercased paths of the result the search last ran over, so typing does not lowercase
     /// every path again on each key. The Weak keeps that result's address from being reused.
     lower_paths: RefCell<(std::sync::Weak<ScanResult>, Vec<Box<str>>)>,
@@ -126,7 +164,12 @@ fn start_photo_decoder(media: gtk::Box, gen: Rc<Cell<u64>>) -> async_channel::Se
 }
 
 fn row_of(item: &glib::Object) -> Option<Row> {
-    item.downcast_ref::<glib::BoxedAnyObject>().map(|b| *b.borrow::<Row>())
+    item.downcast_ref::<glib::BoxedAnyObject>().map(|b| b.borrow::<Cell<Row>>().get())
+}
+
+/// A list item holding `row`; what it holds changes as the list is updated.
+fn row_obj(row: Row) -> glib::BoxedAnyObject {
+    glib::BoxedAnyObject::new(Cell::new(row))
 }
 
 fn category_icon(c: Category) -> &'static str {
@@ -178,8 +221,9 @@ impl Ui {
         let s = app.state.borrow();
         let mut rows = Vec::new();
         let mut ranges = std::collections::HashMap::new();
-        let mut shades = std::collections::HashMap::new();
+        let mut numbers = vec![];
         if let Some(r) = &s.result {
+            numbers = vec![0; r.groups.len()];
             let q = s.search.to_lowercase();
             let mut lower = self.lower_paths.borrow_mut();
             if !q.is_empty() && !std::ptr::eq(lower.0.as_ptr(), Arc::as_ptr(r)) {
@@ -204,28 +248,46 @@ impl Ui {
                     }
                 }
                 ranges.insert(gi, (start, rows.len() as u32 - start));
-                shades.insert(gi, n % 2 == 1);
+                numbers[gi] = n as u32;
             }
         }
         drop(s);
-        let objs: Vec<glib::BoxedAnyObject> = rows.iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
-        *self.rows.borrow_mut() = rows;
         *self.ranges.borrow_mut() = ranges;
-        *self.shade.borrow_mut() = shades;
-        self.store.remove_all();
-        self.store.extend_from_slice(&objs);
+        *self.numbers.borrow_mut() = numbers;
+        // The objects already listed take the first rows, so GTK keeps their row widgets; only
+        // the end of the list grows or shrinks.
+        let mut items = self.items.borrow_mut();
+        let (old, keep) = (items.len(), items.len().min(rows.len()));
+        for (obj, &row) in items.iter().zip(&rows) {
+            obj.borrow::<Cell<Row>>().set(row);
+        }
+        let added: Vec<glib::BoxedAnyObject> = rows[keep..].iter().map(|&r| row_obj(r)).collect();
+        items.truncate(keep);
+        items.extend(added.iter().cloned());
+        drop(items);
+        *self.rows.borrow_mut() = rows;
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        self.store.splice(keep as u32, (old - keep) as u32, &added);
+        self.files_filter.changed(gtk::FilterChange::Different);
+        self.bound.redraw(|_| true);
+        if self.store.n_items() > 0 {
+            self.cv.scroll_to(0, None, gtk::ListScrollFlags::NONE, None);
+        }
         self.update_summary(app);
     }
 
+    /// Display number of group `g` in the list, 0 when it is not listed.
+    fn group_number(&self, g: usize) -> u32 {
+        self.numbers.borrow().get(g).copied().unwrap_or(0)
+    }
+
+    /// Whether group `g` is drawn with the shaded background.
+    fn shaded(&self, g: usize) -> bool {
+        self.group_number(g) % 2 == 1
+    }
+
     fn refresh_group(&self, gi: usize) {
-        if let Some(&(start, n)) = self.ranges.borrow().get(&gi) {
-            // Fresh objects force a rebind: GTK reuses row widgets for identical items, so a bare
-            // items_changed() would leave stale checkboxes on screen.
-            let rows = self.rows.borrow();
-            let objs: Vec<glib::BoxedAnyObject> = rows[start as usize..(start + n) as usize].iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
-            drop(rows);
-            self.store.splice(start, n, &objs);
-        }
+        self.bound.redraw(|r| matches!(r, Row::Header(g, _) | Row::File(g, _) if g == gi));
     }
 
     /// Fold or unfold one group in place (the rest of the list and its scroll position stay put).
@@ -254,7 +316,8 @@ impl Ui {
             new_rows.extend(r.groups[g].members.iter().map(|&m| Row::File(g, m)));
         }
         let new_n = new_rows.len() as u32;
-        let objs: Vec<glib::BoxedAnyObject> = new_rows.iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
+        let objs: Vec<glib::BoxedAnyObject> = new_rows.iter().map(|&r| row_obj(r)).collect();
+        self.items.borrow_mut().splice(start as usize..(start + n) as usize, objs.iter().cloned());
         self.rows.borrow_mut().splice(start as usize..(start + n) as usize, new_rows);
         {
             let mut ranges = self.ranges.borrow_mut();
@@ -289,8 +352,7 @@ impl Ui {
     }
 
     fn refresh_all(&self) {
-        let objs: Vec<glib::BoxedAnyObject> = self.rows.borrow().iter().map(|r| glib::BoxedAnyObject::new(*r)).collect();
-        self.store.splice(0, self.store.n_items(), &objs);
+        self.bound.redraw(|_| true);
     }
 
     fn update_summary(&self, app: &App) {
@@ -437,9 +499,12 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     let body_stack = gtk::Stack::new();
     let ui = Rc::new(Ui {
         store: store.clone(),
+        items: RefCell::new(vec![]),
         rows: RefCell::new(vec![]),
+        bound: Rc::default(),
+        files_filter: gtk::CustomFilter::new(|o| matches!(row_of(o), Some(Row::File(..)))),
         ranges: RefCell::new(Default::default()),
-        shade: RefCell::new(Default::default()),
+        numbers: RefCell::new(vec![]),
         lower_paths: RefCell::new((std::sync::Weak::new(), vec![])),
         updating: Cell::new(false),
         summary: summary.clone(),
@@ -657,7 +722,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
 
     let scroll = gtk::ScrolledWindow::builder().child(&cv).vexpand(true).hexpand(true).build();
     // Follows the list only while the grid shows, so a hidden grid costs nothing on each update.
-    let files_only = gtk::FilterListModel::new(None::<gio::ListStore>, Some(gtk::CustomFilter::new(|o| matches!(row_of(o), Some(Row::File(..))))));
+    let files_only = gtk::FilterListModel::new(None::<gio::ListStore>, Some(ui.files_filter.clone()));
     let grid_sel = gtk::SingleSelection::new(Some(files_only.clone()));
     grid_sel.set_autoselect(false);
     let gv = grid::build(app, &ui, &grid_sel);
@@ -1361,8 +1426,7 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
     {
         let app = app.clone();
         let ui = ui.clone();
-        factory.connect_bind(move |_, obj| {
-            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+        ui.bound.clone().attach(&factory, move |item| {
             let b = item.child().and_downcast::<gtk::Box>().unwrap();
             let check = b.first_child().and_downcast::<gtk::CheckButton>().unwrap();
             let badge = check.next_sibling().and_downcast::<gtk::Label>().unwrap();
@@ -1384,7 +1448,7 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
                     let what = if folded { format!("Expand Group {}", n) } else { format!("Collapse Group {}", n) };
                     fold.set_tooltip_text(Some(&what));
                     fold.update_property(&[gtk::accessible::Property::Label(&what)]);
-                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                    shade(&b, ui.shaded(g));
                 }
                 Row::File(g, f) => {
                     let file = &r.files[f];
@@ -1404,7 +1468,7 @@ fn add_check_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView) {
                     } else {
                         badge.set_text("");
                     }
-                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                    shade(&b, ui.shaded(g));
                 }
             }
             ui.updating.set(false);
@@ -1554,8 +1618,7 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
     {
         let app = app.clone();
         let ui = ui.clone();
-        factory.connect_bind(move |_, obj| {
-            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+        ui.bound.clone().attach(&factory, move |item| {
             let b = item.child().and_downcast::<gtk::Box>().unwrap();
             let (l, sub) = if which == 0 {
                 let v = b.last_child().and_downcast::<gtk::Box>().unwrap();
@@ -1604,7 +1667,7 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
                     if let Some(img) = &img {
                         img.set_icon_name(Some(category_icon(grp.category)));
                     }
-                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                    shade(&b, ui.shaded(g));
                 }
                 Row::File(g, f) => {
                     let file = &r.files[f];
@@ -1638,7 +1701,7 @@ fn add_text_column(app: &Rc<App>, ui: &Rc<Ui>, cv: &gtk::ColumnView, title: &str
                         img.set_icon_name(Some(category_icon(file.category)));
                         img.set_margin_start(16);
                     }
-                    shade(&b, *ui.shade.borrow().get(&g).unwrap_or(&false));
+                    shade(&b, ui.shaded(g));
                 }
             }
             if let (Some(img), Row::Header(..)) = (&img, row) {

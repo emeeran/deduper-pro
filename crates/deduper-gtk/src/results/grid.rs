@@ -247,8 +247,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
     {
         let app = app.clone();
         let ui = ui.clone();
-        factory.connect_bind(move |_, obj| {
-            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+        ui.bound.clone().attach(&factory, move |item| {
             let Some(Row::File(g, f)) = item.item().and_then(|o| row_of(&o)) else { return };
             let card = item.child().and_downcast::<gtk::Box>().unwrap();
             let overlay = card.first_child().and_downcast::<gtk::Overlay>().unwrap();
@@ -281,7 +280,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             }
             name.set_text(&file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             card.set_tooltip_text(Some(&file.path.to_string_lossy()));
-            let num = ui.rows.borrow().iter().find_map(|r| if let Row::Header(gi, n) = r { (*gi == g).then_some(*n) } else { None }).unwrap_or(0);
+            let num = ui.group_number(g);
             meta.set_text(&format!("Group {} · {}", num, fmt_size(file.size)));
             icon.set_icon_name(Some(super::category_icon(file.category)));
             let visual = matches!(file.category, Category::Photo | Category::Video) && !deduper_core::cloud::is_cloud_path(&file.path);
@@ -293,7 +292,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
                 thumbs.release(&pic);
             }
             // Shade the card itself: restyling the grid's own child widget during a bind trips GTK.
-            let odd = *ui.shade.borrow().get(&g).unwrap_or(&false);
+            let odd = ui.shaded(g);
             card.remove_css_class(if odd { "group-b" } else { "group-a" });
             card.add_css_class(if odd { "group-a" } else { "group-b" });
         });
