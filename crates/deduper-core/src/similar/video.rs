@@ -61,7 +61,7 @@ pub fn fingerprint(path: &Path) -> Result<(VideoPrint, MediaInfo), String> {
     for i in 0..FRAMES {
         let t = duration * (0.05 + 0.1 * i as f32);
         let out = Command::new(ffmpeg)
-            .args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", t), "-i"])
+            .args(["-v", "error", "-nostdin", "-threads", "1", "-ss", &format!("{:.3}", t), "-i"])
             .arg(path)
             .args(["-frames:v", "1", "-vf", "scale=32:32:flags=area,format=gray", "-f", "rawvideo", "-"])
             .output()

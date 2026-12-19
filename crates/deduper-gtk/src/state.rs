@@ -105,6 +105,8 @@ pub struct State {
     pub saved_roots: Option<Vec<Root>>,
     /// The user hid the scan-type sidebar (wide windows; narrow ones always overlay it).
     pub sidebar_hidden: bool,
+    /// Scan with every core instead of half of them (Preferences).
+    pub full_speed: bool,
     /// Groups left out of selection (by deduper_core::saved::group_key).
     pub excluded: HashSet<usize>,
     /// Groups folded in the results list (by deduper_core::saved::group_key).
@@ -147,6 +149,7 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub view_grid: bool,
     pub sidebar_hidden: bool,
+    pub full_speed: bool,
 }
 
 pub fn settings_path() -> Option<PathBuf> {
@@ -224,6 +227,7 @@ impl App {
                 profiles: Vec::new(),
                 saved_roots: None,
                 sidebar_hidden: false,
+                full_speed: false,
                 excluded: HashSet::new(),
                 folded: HashSet::new(),
                 saved_from: None,
@@ -251,6 +255,7 @@ impl App {
             }
             s.profiles = st.profiles;
             s.sidebar_hidden = st.sidebar_hidden;
+            s.full_speed = st.full_speed;
         }
         app
     }
@@ -265,6 +270,7 @@ impl App {
             profiles: s.profiles.clone(),
             view_grid: false,
             sidebar_hidden: s.sidebar_hidden,
+            full_speed: s.full_speed,
             roots: roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
             mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
             min_size: s.min_size,
@@ -410,6 +416,7 @@ impl App {
             o.min_size = s.min_size;
             o.max_size = s.max_size;
             o.low_priority = true;
+            o.gentle = !s.full_speed;
             for e in &s.excludes {
                 let e = e.trim();
                 if e.is_empty() {

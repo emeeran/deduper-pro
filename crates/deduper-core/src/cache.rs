@@ -88,7 +88,9 @@ impl Cache {
                  CREATE TABLE IF NOT EXISTS fp(
                    dev INTEGER, ino INTEGER, size INTEGER, mtime INTEGER, ctime INTEGER,
                    kind INTEGER, ver INTEGER, value BLOB, seen INTEGER,
-                   PRIMARY KEY(dev, ino, size, mtime, ctime, kind));",
+                   PRIMARY KEY(dev, ino, size, mtime, ctime, kind));
+                 CREATE INDEX IF NOT EXISTS fp_seen ON fp(seen);
+                 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);",
             )?;
             Ok(c)
         };
@@ -168,15 +170,28 @@ impl Cache {
                     }
                 }
             }
-            // Prune rows not refreshed for 30 days, and old algorithm versions.
-            let _ = tx.execute(&format!("DELETE FROM fp WHERE seen < ?1 OR ver != {}", version_sql()), params![now - KEEP_SECS]);
             let _ = tx.commit();
         };
-        // Size cap: past the limit, drop the least recently seen half.
-        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM fp", [], |r| r.get(0)).unwrap_or(0);
+    }
+
+    /// Housekeeping, once per scan after the last `flush`: drop rows not seen for 30 days, rows of
+    /// old algorithm versions (only when the versions changed since the last time), and the least
+    /// recently seen half past the size cap. Freed pages are reused by later writes; the file is
+    /// not compacted here (`clear` does that), so a scan never pays for a VACUUM.
+    pub fn maintain(&self) {
+        let Some(conn) = &self.conn else { return };
+        let conn = conn.lock().unwrap();
+        let _ = conn.execute("DELETE FROM fp WHERE seen < ?1", params![self.now - KEEP_SECS]);
+        let versions = format!("{}/{}/{}", ALGO_VERSION, DOC_VERSION, PHOTO_VERSION);
+        let pruned: Option<String> = conn.query_row("SELECT value FROM meta WHERE key = 'versions'", [], |r| r.get(0)).ok();
+        if pruned.as_deref() != Some(versions.as_str()) {
+            let _ = conn.execute(&format!("DELETE FROM fp WHERE ver != {}", version_sql()), []);
+            let _ = conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('versions', ?1)", params![versions]);
+        }
+        // Counting walks the small `seen` index, not the table.
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM fp INDEXED BY fp_seen", [], |r| r.get(0)).unwrap_or(0);
         if rows > MAX_ROWS {
             let _ = conn.execute("DELETE FROM fp WHERE rowid IN (SELECT rowid FROM fp ORDER BY seen ASC LIMIT ?1)", params![rows / 2]);
-            let _ = conn.execute_batch("VACUUM");
         }
     }
 }
@@ -241,9 +256,10 @@ mod tests {
         c.preload(&[file(1)]);
         assert_eq!(c.get(&file(1), Kind::Photo), Some(vec![1]));
         assert_eq!(c.get(&file(1), Kind::Doc), None, "a stale document print was used");
-        // The next flush prunes it.
+        // The housekeeping after the scan prunes it.
         c.put(&file(2), Kind::Photo, vec![3]);
         c.flush();
+        c.maintain();
         let n: i64 =
             rusqlite::Connection::open(&db).unwrap().query_row("SELECT COUNT(*) FROM fp WHERE kind = ?1", params![Kind::Doc as i64], |r| r.get(0)).unwrap();
         assert_eq!(n, 0);

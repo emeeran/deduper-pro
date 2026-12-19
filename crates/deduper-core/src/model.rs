@@ -112,8 +112,11 @@ pub struct ScanOptions {
     /// Path to the fingerprint cache. None disables caching.
     pub cache_path: Option<PathBuf>,
     pub threads: Option<usize>,
-    /// Run worker threads at low CPU and idle I/O priority so the desktop stays responsive.
+    /// Run worker threads at idle CPU and I/O priority so the desktop stays responsive.
     pub low_priority: bool,
+    /// Use half the cores (when `threads` is not set), so a scan leaves room for other work.
+    #[serde(default)]
+    pub gentle: bool,
     /// Hash candidates in physical on-disk order (set automatically for spinning disks).
     pub disk_order: bool,
 }
@@ -143,6 +146,7 @@ impl Default for ScanOptions {
             cache_path: crate::paths::cache_db(),
             threads: None,
             low_priority: false,
+            gentle: false,
             disk_order: false,
         }
     }

@@ -415,6 +415,7 @@ fn scheduled_check() -> Result<i32, String> {
         opts.min_size = m.max(1);
     }
     opts.low_priority = true;
+    opts.gentle = true;
     let cancel = AtomicBool::new(false);
     let r = engine::scan(&opts, &cancel, &|_| {});
     let now = r.reclaimable();

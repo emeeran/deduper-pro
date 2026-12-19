@@ -218,7 +218,7 @@ fn heif_decode(path: &Path) -> Result<(DynamicImage, Share), String> {
     let ok = ok
         || super::tools::ffmpeg().is_some_and(|f| {
             std::process::Command::new(f)
-                .args(["-v", "error", "-y", "-i"])
+                .args(["-v", "error", "-y", "-threads", "1", "-i"])
                 .arg(path)
                 .args(["-frames:v", "1", "-vf", "scale=512:-2"])
                 .arg(&tmp.0)

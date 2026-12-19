@@ -222,6 +222,25 @@ fn general_page(app: &Rc<App>) -> adw::PreferencesPage {
     check.add(&sw);
     page.add(&check);
 
+    let scanning = adw::PreferencesGroup::builder()
+        .title("Scanning")
+        .description("Scans always give way to your other work: they run only on processor time nothing else wants, and slow down when the computer runs short of memory.")
+        .build();
+    let fast = adw::SwitchRow::builder()
+        .title("Use all processor cores")
+        .subtitle("Faster on a fast drive, but busier. Off, scans use half the cores.")
+        .active(app.state.borrow().full_speed)
+        .build();
+    {
+        let app = app.clone();
+        fast.connect_active_notify(move |sw| {
+            app.state.borrow_mut().full_speed = sw.is_active();
+            app.save_settings();
+        });
+    }
+    scanning.add(&fast);
+    page.add(&scanning);
+
     let cache = adw::PreferencesGroup::builder()
         .title("Fingerprint cache")
         .description("Fingerprints of files that have not changed are reused, so later scans are much faster. Clearing it is safe.")

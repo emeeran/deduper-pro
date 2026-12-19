@@ -570,11 +570,31 @@ pub fn build_scanning(app: &Rc<App>) -> gtk::Widget {
         let cancel = cancel.clone();
         let pause = pause.clone();
         let title = title.clone();
+        let watching = Rc::new(std::cell::Cell::new(false));
+        let weak = Rc::downgrade(app);
         let _ = app.hooks.progress.set(Box::new(move |p| {
             cancel.set_sensitive(true);
             if p.done == 0 && p.stage == Stage::Walking && !deduper_core::engine::is_paused() {
                 pause.set_label("Pause");
                 title.set_text("Scanning…");
+            }
+            // Workers waiting out a memory shortage send no progress, so look once a second while
+            // the scan runs and say why it slowed down.
+            if p.done == 0 && p.stage == Stage::Walking && !watching.replace(true) {
+                let (app, title, watching) = (weak.clone(), title.clone(), watching.clone());
+                glib::timeout_add_seconds_local(1, move || {
+                    if !app.upgrade().is_some_and(|a| a.state.borrow().cancel.is_some()) {
+                        watching.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                    if !deduper_core::engine::is_paused() {
+                        let want = if deduper_core::engine::is_throttled() { "Scanning slowly: low on memory" } else { "Scanning…" };
+                        if title.text() != want {
+                            title.set_text(want);
+                        }
+                    }
+                    glib::ControlFlow::Continue
+                });
             }
             stage.set_text(p.stage.label());
             match p.stage {

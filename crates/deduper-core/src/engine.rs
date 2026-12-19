@@ -7,9 +7,11 @@ use crate::similar::{audio, docs, photo, video};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Set while the system is short of memory (see `watch_memory`).
+static THROTTLED: AtomicBool = AtomicBool::new(false);
 
 /// Pause or resume the running scan (workers wait at their next file).
 pub fn set_paused(p: bool) {
@@ -18,34 +20,58 @@ pub fn set_paused(p: bool) {
 pub fn is_paused() -> bool {
     PAUSED.load(Ordering::Relaxed)
 }
-/// Called by workers between files: blocks while paused, returns early on cancel.
+/// Whether the running scan has slowed to one worker because the system is short of memory.
+pub fn is_throttled() -> bool {
+    THROTTLED.load(Ordering::Relaxed)
+}
+
+/// Longest a worker waits out memory pressure before it goes on anyway.
+const THROTTLE_WAIT: Duration = Duration::from_secs(60);
+
+/// Called by workers between files: blocks while paused, returns early on cancel. While the
+/// system is short of memory only the pool's first worker goes on, so the scan keeps moving with
+/// one file in flight instead of stopping (its own memory may be what is short).
 pub fn pause_point(cancel: &AtomicBool) {
-    while PAUSED.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut since = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if PAUSED.load(Ordering::Relaxed) {
+            since = Instant::now();
+        } else if !(THROTTLED.load(Ordering::Relaxed) && rayon::current_thread_index().is_some_and(|i| i > 0) && since.elapsed() < THROTTLE_WAIT) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Worker threads for a gentle scan: half the cores.
+fn gentle_threads() -> usize {
+    std::thread::available_parallelism().map(|n| (n.get() / 2).max(1)).unwrap_or(2)
 }
 
 pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress) + Sync)) -> ScanResult {
     PAUSED.store(false, Ordering::Relaxed);
+    THROTTLED.store(false, Ordering::Relaxed);
     if opts.roots.iter().any(|r| crate::cloud::is_cloud_path(&r.path)) {
         return crate::cloud::scan(opts, cancel, progress);
     }
     // Spinning disks and network shares get slower with many parallel readers: use two, and read
-    // in on-disk order. SSDs use every core.
+    // in on-disk order. SSDs use every core, or half of them in a gentle scan.
     let kinds: Vec<crate::paths::DriveKind> = opts.roots.iter().map(|r| crate::paths::drive_kind(&r.path)).collect();
     let slow = kinds.iter().any(|k| matches!(k, crate::paths::DriveKind::Hdd | crate::paths::DriveKind::Network));
-    let mut opts_local = opts.clone();
-    let opts = if slow && opts.threads.is_none() {
-        opts_local.threads = Some(2);
-        opts_local.disk_order = kinds.contains(&crate::paths::DriveKind::Hdd);
-        &opts_local
-    } else {
-        opts
-    };
-    let low = opts.low_priority;
-    if low {
-        lower_priority();
+    let mut opts = opts.clone();
+    if opts.threads.is_none() {
+        if slow {
+            opts.threads = Some(2);
+            opts.disk_order = kinds.contains(&crate::paths::DriveKind::Hdd);
+        } else if opts.gentle {
+            opts.threads = Some(gentle_threads());
+        }
     }
+    let opts = &opts;
+    let low = opts.low_priority;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(opts.threads.unwrap_or(0))
         .start_handler(move |_| {
@@ -54,22 +80,76 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
             }
         })
         .build();
-    match pool {
-        Ok(p) => p.install(|| scan_inner(opts, cancel, progress)),
-        Err(_) => scan_inner(opts, cancel, progress),
-    }
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        // Started before this thread lowers its priority, so it keeps watching on a busy system.
+        sc.spawn(|| watch_memory(&finished));
+        if low {
+            lower_priority();
+        }
+        let r = match pool {
+            Ok(p) => p.install(|| scan_inner(opts, cancel, progress)),
+            Err(_) => scan_inner(opts, cancel, progress),
+        };
+        finished.store(true, Ordering::Relaxed);
+        r
+    })
 }
 
-/// Nice 10 and the idle I/O class for the calling thread (Linux; errors are ignored).
+/// Idle CPU scheduling (the thread runs only on time nothing else wants), falling back to nice 10,
+/// and the idle I/O class, for the calling thread. Tools it starts (ffmpeg, fpcalc, pdftotext)
+/// inherit both. Linux; errors are ignored.
 fn lower_priority() {
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+        let param = libc::sched_param { sched_priority: 0 };
+        libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
         // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0))
         const IOPRIO_CLASS_IDLE: libc::c_long = 3;
         const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
         libc::syscall(libc::SYS_ioprio_set, 1 as libc::c_long, tid as libc::c_long, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT);
     }
+}
+
+/// Memory state from /proc: (available, total) in kB, and the share of the last 10 s in which
+/// every task was stalled waiting for memory (PSI "full avg10", in percent; 0 without PSI).
+fn memory_state() -> Option<(u64, u64, f32)> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let field = |name: &str| info.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
+    let (avail, total) = (field("MemAvailable:")?, field("MemTotal:")?);
+    let stall = std::fs::read_to_string("/proc/pressure/memory")
+        .ok()
+        .and_then(|p| p.lines().find(|l| l.starts_with("full"))?.split_whitespace().find_map(|w| w.strip_prefix("avg10=")?.parse().ok()))
+        .unwrap_or(0.0);
+    Some((avail, total, stall))
+}
+
+/// Whether to slow down: below 5% available memory or stalling, until back above 10% and calm.
+fn memory_tight(was: bool, (avail, total, stall): (u64, u64, f32)) -> bool {
+    if was {
+        avail < total / 10 || stall > 2.0
+    } else {
+        avail < total / 20 || stall > 10.0
+    }
+}
+
+/// Watches the system's memory once a second while a scan runs and sets `THROTTLED`.
+fn watch_memory(finished: &AtomicBool) {
+    let mut tight = false;
+    while !finished.load(Ordering::Relaxed) {
+        if let Some(m) = memory_state() {
+            tight = memory_tight(tight, m);
+            THROTTLED.store(tight, Ordering::Relaxed);
+        }
+        for _ in 0..10 {
+            if finished.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    THROTTLED.store(false, Ordering::Relaxed);
 }
 
 fn analyze<P: Send>(
@@ -355,6 +435,8 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     result.errors.extend(errs);
 
     // 3. Grouping.
+    cache.flush();
+    cache.maintain();
     progress(Progress { stage: Stage::Grouping, done: 0, total: 0, bytes: 0, files_seen: files.len() as u64 });
     let mut exact_of: HashMap<usize, usize> = HashMap::new();
     for (gi, g) in ex.groups.iter().enumerate() {
@@ -503,4 +585,32 @@ pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: 
         groups.drain(..).zip(keep).filter(|(_, k)| *k).map(|((dirs, files, bytes), _)| FolderGroup { dirs, files, bytes }).collect();
     out.sort_by_key(|g| std::cmp::Reverse(g.bytes * (g.dirs.len() as u64 - 1)));
     out
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::memory_tight;
+
+    #[test]
+    fn low_priority_threads_run_in_the_idle_class() {
+        let policy = std::thread::spawn(|| {
+            super::lower_priority();
+            unsafe { libc::sched_getscheduler(0) }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(policy, libc::SCHED_IDLE);
+    }
+
+    #[test]
+    fn slows_down_when_short_and_recovers_with_hysteresis() {
+        let total = 16_000_000; // kB
+        assert!(!memory_tight(false, (8_000_000, total, 0.0)), "plenty of memory");
+        assert!(memory_tight(false, (700_000, total, 0.0)), "under 5% available");
+        assert!(memory_tight(false, (8_000_000, total, 25.0)), "tasks stalling on memory");
+        // Once slowed, 7% available is not yet enough to speed up again; 12% and calm is.
+        assert!(memory_tight(true, (1_100_000, total, 0.0)));
+        assert!(memory_tight(true, (2_000_000, total, 5.0)));
+        assert!(!memory_tight(true, (2_000_000, total, 0.5)));
+    }
 }

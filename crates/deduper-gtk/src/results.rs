@@ -2817,7 +2817,7 @@ fn video_still(path: &std::path::Path, duration: f32) -> Option<PathBuf> {
         return Some(out);
     }
     let ok = std::process::Command::new(ffmpeg)
-        .args(["-v", "error", "-nostdin", "-y", "-ss", &format!("{:.2}", duration * 0.1), "-i"])
+        .args(["-v", "error", "-nostdin", "-y", "-threads", "1", "-ss", &format!("{:.2}", duration * 0.1), "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-vf", "scale=480:-2"])
         .arg(&out)
