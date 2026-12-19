@@ -3,7 +3,7 @@
 //! removal can be undone.
 use crate::exec::{trash_file, ExecReport, Journal};
 use crate::model::ScanOptions;
-use crate::scan::{build_globset, SYSTEM_PATHS};
+use crate::scan::{build_globset, is_system_path};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -52,7 +52,7 @@ pub fn find(opts: &ScanOptions) -> Vec<TidyItem> {
 
 /// Returns true when `dir` holds nothing but (recursively) empty folders.
 fn walk(dir: &Path, is_root: bool, dev: u64, opts: &ScanOptions, ex: &globset::GlobSet, out: &mut Vec<TidyItem>) -> bool {
-    if SYSTEM_PATHS.iter().any(|s| dir.starts_with(s)) {
+    if is_system_path(dir) {
         return false;
     }
     let Ok(rd) = fs::read_dir(dir) else { return false };

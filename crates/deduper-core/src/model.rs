@@ -176,6 +176,20 @@ pub struct FileEntry {
     pub remote_hashes: Vec<String>,
 }
 
+impl FileEntry {
+    /// What hardlinked paths share, for reading their content once: (dev, ino) when the file has
+    /// other links, otherwise something only this file has (`index` is its place in the scan).
+    /// Some FUSE and network mounts reuse inode numbers, so a lone file is never matched by its
+    /// inode number alone.
+    pub fn content_id(&self, index: usize) -> (u64, u64) {
+        if self.nlink > 1 {
+            (self.dev, self.ino)
+        } else {
+            (u64::MAX, index as u64)
+        }
+    }
+}
+
 /// In JSON, absent facts are left out. `metadata_fields` is always written: Deduper 0.2.7 and
 /// older need it to read the file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

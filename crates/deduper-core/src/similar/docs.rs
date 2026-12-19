@@ -362,7 +362,8 @@ pub fn cluster(items: &[(usize, DocPrint)], th: &Thresholds) -> Vec<(Vec<usize>,
     // LSH bands on MinHash -> candidate pairs -> Jaccard estimate.
     let mut buckets: HashMap<(usize, u64), Vec<usize>> = HashMap::new();
     for (k, (_, p)) in items.iter().enumerate() {
-        if p.minhash.len() != PERMS || p.words < 20 {
+        // Comics carry no text print (theirs is a placeholder), only their pages, compared above.
+        if p.minhash.len() != PERMS || p.words < 20 || p.title.starts_with("cbz:") {
             continue;
         }
         for b in 0..BANDS {
@@ -567,6 +568,22 @@ pub mod mobi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn comic(pages: &[u64]) -> DocPrint {
+        let hex: Vec<String> = pages.iter().map(|p| format!("{:016x}", p)).collect();
+        DocPrint { minhash: vec![u64::MAX; PERMS], isbn: String::new(), title: format!("cbz:{}", hex.join(",")), author: String::new(), words: 20 }
+    }
+
+    #[test]
+    fn different_comics_are_not_matched_by_their_placeholder_text_print() {
+        // Page hashes far apart (64 bits differ), so only the text print could link them.
+        let a = comic(&[0, 0x00FF_00FF_00FF_00FF, 0x0F0F_0F0F_0F0F_0F0F]);
+        let b = comic(&[u64::MAX, 0xFF00_FF00_FF00_FF00, 0xF0F0_F0F0_F0F0_F0F0]);
+        let same = comic(&[0, 0x00FF_00FF_00FF_00FF, 0x0F0F_0F0F_0F0F_0F0F]);
+        let groups = cluster(&[(0, a), (1, b), (2, same)], &crate::model::Thresholds::default());
+        assert_eq!(groups.len(), 1, "{:?}", groups);
+        assert_eq!(groups[0].0.iter().copied().collect::<std::collections::BTreeSet<_>>(), [0, 2].into());
+    }
 
     fn words(n: usize, seed: usize) -> String {
         (0..n).map(|i| format!("w{}", (i * 7919 + seed * 104_729) % 50_000)).collect::<Vec<_>>().join(" ")

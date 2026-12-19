@@ -17,6 +17,12 @@ use std::sync::Mutex;
 /// Paths that are never scanned, whatever the user picks.
 pub const SYSTEM_PATHS: &[&str] = &["/proc", "/sys", "/dev", "/run", "/boot", "/snap", "/lost+found"];
 
+/// Whether a path lies in a system folder. Removable drives mount under /run/media on many
+/// systems (Fedora, Arch, openSUSE), so that part of /run is scanned.
+pub fn is_system_path(path: &Path) -> bool {
+    SYSTEM_PATHS.iter().any(|s| path.starts_with(s)) && !path.starts_with("/run/media")
+}
+
 pub struct Walker<'a> {
     opts: &'a ScanOptions,
     excludes: GlobSet,
@@ -26,6 +32,8 @@ pub struct Walker<'a> {
     out: Mutex<Vec<FileEntry>>,
     errors: Mutex<Vec<(PathBuf, String)>>,
     visited_dirs: Mutex<HashSet<(u64, u64)>>,
+    /// Folders with entries the scan left out (see `walk_dir`).
+    incomplete: Mutex<Vec<PathBuf>>,
     placeholders: std::sync::Arc<AtomicU64>,
     /// Read the head of files with an unknown extension (the scan filters or analyzes by type).
     sniff_unknown: bool,
@@ -58,6 +66,7 @@ impl<'a> Walker<'a> {
             out: Mutex::new(Vec::new()),
             errors: Mutex::new(Vec::new()),
             visited_dirs: Mutex::new(HashSet::new()),
+            incomplete: Mutex::default(),
             placeholders: Default::default(),
             sniff_unknown: !opts.categories.is_empty() || opts.modes.photos || opts.modes.music || opts.modes.videos || opts.modes.documents,
         }
@@ -68,7 +77,8 @@ impl<'a> Walker<'a> {
         self.placeholders.clone()
     }
 
-    pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>) {
+    /// The files found, the errors met, and the folders with entries the scan left out.
+    pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>, Vec<PathBuf>) {
         // Nested roots: a file reachable from two roots is listed once, under the deepest root.
         let mut roots: Vec<(usize, PathBuf)> = self.opts.roots.iter().enumerate().filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p))).collect();
         // The same folder given twice (e.g. once as normal, once as protected) is scanned once,
@@ -81,7 +91,9 @@ impl<'a> Walker<'a> {
             let skip: Vec<&PathBuf> = claimed.iter().filter(|c| *c != path && c.starts_with(path)).collect();
             match fs::metadata(path) {
                 Ok(md) if md.is_dir() => self.walk_dir(path, *idx, md.dev(), &skip, on_progress),
-                Ok(md) if md.is_file() => self.visit_file(path, *idx, &md),
+                Ok(md) if md.is_file() => {
+                    self.visit_file(path, *idx, &md);
+                }
                 Ok(_) => {}
                 Err(e) => self.errors.lock().unwrap().push((path.clone(), e.to_string())),
             }
@@ -90,14 +102,11 @@ impl<'a> Walker<'a> {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // A path can only be listed once even if roots overlap through symlinks.
         files.dedup_by(|a, b| a.path == b.path);
-        (files, self.errors.into_inner().unwrap())
+        (files, self.errors.into_inner().unwrap(), self.incomplete.into_inner().unwrap())
     }
 
     fn excluded(&self, path: &Path) -> bool {
-        if SYSTEM_PATHS.iter().any(|s| path == Path::new(s) || path.starts_with(s)) {
-            return true;
-        }
-        self.excludes.is_match(path)
+        is_system_path(path) || self.excludes.is_match(path)
     }
 
     fn walk_dir(&self, dir: &Path, root: usize, dev: u64, skip: &[&PathBuf], on_progress: &(dyn Fn(u64, u64) + Sync)) {
@@ -108,77 +117,90 @@ impl<'a> Walker<'a> {
             Ok(r) => r,
             Err(e) => {
                 self.errors.lock().unwrap().push((dir.to_path_buf(), e.to_string()));
+                self.incomplete.lock().unwrap().push(dir.to_path_buf());
                 return;
             }
         };
         let mut subdirs = Vec::new();
-        for ent in rd.flatten() {
-            let path = ent.path();
-            let name = ent.file_name();
-            if !self.opts.include_hidden && name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            if self.excluded(&path) || skip.iter().any(|s| path == **s) {
-                continue;
-            }
-            let ft = match ent.file_type() {
-                Ok(t) => t,
-                Err(_) => continue,
-            };
-            let md = if ft.is_symlink() {
-                if !self.opts.follow_symlinks {
-                    continue; // never follow, never treat a link as a duplicate of its target
-                }
-                match fs::metadata(&path) {
-                    Ok(m) => m,
-                    Err(_) => continue,
-                }
-            } else {
-                match ent.metadata() {
-                    Ok(m) => m,
+        // Whether every entry was taken: a folder with anything left out (too small, hidden,
+        // excluded, unreadable, a link) cannot be called a copy of another folder.
+        let mut complete = true;
+        for ent in rd {
+            let kept = 'entry: {
+                let ent = match ent {
+                    Ok(e) => e,
                     Err(e) => {
-                        self.errors.lock().unwrap().push((path, e.to_string()));
-                        continue;
+                        self.errors.lock().unwrap().push((dir.to_path_buf(), e.to_string()));
+                        break 'entry false;
                     }
+                };
+                let path = ent.path();
+                if !self.opts.include_hidden && ent.file_name().as_encoded_bytes().starts_with(b".") {
+                    break 'entry false;
+                }
+                if self.excluded(&path) || skip.iter().any(|s| path == **s) {
+                    break 'entry false;
+                }
+                let Ok(ft) = ent.file_type() else { break 'entry false };
+                let md = if ft.is_symlink() {
+                    if !self.opts.follow_symlinks {
+                        break 'entry false; // never follow, never treat a link as a duplicate of its target
+                    }
+                    match fs::metadata(&path) {
+                        Ok(m) => m,
+                        Err(_) => break 'entry false,
+                    }
+                } else {
+                    match ent.metadata() {
+                        Ok(m) => m,
+                        Err(e) => {
+                            self.errors.lock().unwrap().push((path, e.to_string()));
+                            break 'entry false;
+                        }
+                    }
+                };
+                if md.is_dir() {
+                    if self.opts.stay_on_filesystem && md.dev() != dev {
+                        break 'entry false;
+                    }
+                    if self.opts.follow_symlinks && !self.visited_dirs.lock().unwrap().insert((md.dev(), md.ino())) {
+                        break 'entry false; // symlink loop
+                    }
+                    subdirs.push(path);
+                    true
+                } else if md.is_file() {
+                    let kept = self.visit_file(&path, root, &md);
+                    let n = self.seen.load(Ordering::Relaxed);
+                    if n.is_multiple_of(2048) {
+                        on_progress(n, self.bytes.load(Ordering::Relaxed));
+                    }
+                    kept
+                } else {
+                    false // sockets, pipes, devices
                 }
             };
-            if md.is_dir() {
-                if self.opts.stay_on_filesystem && md.dev() != dev {
-                    continue;
-                }
-                if self.opts.follow_symlinks && !self.visited_dirs.lock().unwrap().insert((md.dev(), md.ino())) {
-                    continue; // symlink loop
-                }
-                subdirs.push(path);
-            } else if md.is_file() {
-                self.visit_file(&path, root, &md);
-                let n = self.seen.load(Ordering::Relaxed);
-                if n.is_multiple_of(2048) {
-                    on_progress(n, self.bytes.load(Ordering::Relaxed));
-                }
-            }
+            complete &= kept;
+        }
+        if !complete {
+            self.incomplete.lock().unwrap().push(dir.to_path_buf());
         }
         subdirs.par_iter().for_each(|d| self.walk_dir(d, root, dev, skip, on_progress));
     }
 
-    fn visit_file(&self, path: &Path, root: usize, md: &fs::Metadata) {
+    /// Lists a file for the scan; false when it is left out (size limits, cloud placeholder, type).
+    fn visit_file(&self, path: &Path, root: usize, md: &fs::Metadata) -> bool {
         self.seen.fetch_add(1, Ordering::Relaxed);
         self.bytes.fetch_add(md.len(), Ordering::Relaxed);
         let size = md.len();
-        if size < self.opts.min_size.max(1) {
-            return;
-        }
-        if let Some(max) = self.opts.max_size {
-            if size > max {
-                return;
-            }
+        if size < self.opts.min_size.max(1) || self.opts.max_size.is_some_and(|max| size > max) {
+            return false;
         }
         // Online-only cloud files (Nextcloud/ownCloud virtual files, OneDrive/Dropbox placeholders):
         // no data on disk, and opening them would start a download.
         let lname = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         if md.blocks() == 0 && size > 4096 || lname.ends_with(".nextcloud") || lname.ends_with(".owncloud") || lname.ends_with(".icloud") {
             self.placeholders.fetch_add(1, Ordering::Relaxed);
-            return;
+            return false;
         }
         crate::engine::pause_point(self.cancel);
         // Opening a file costs far more than listing it on network shares and spinning disks,
@@ -191,7 +213,7 @@ impl<'a> Walker<'a> {
             category = category::by_magic(&head[..n], &ext).unwrap_or(category);
         }
         if !self.opts.categories.is_empty() && !self.opts.categories.contains(&category) {
-            return;
+            return false;
         }
         let entry = FileEntry {
             path: path.to_path_buf(),
@@ -209,5 +231,21 @@ impl<'a> Walker<'a> {
             remote_hashes: vec![],
         };
         self.out.lock().unwrap().push(entry);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_system_path;
+    use std::path::Path;
+
+    #[test]
+    fn removable_drives_under_run_media_are_scanned() {
+        assert!(!is_system_path(Path::new("/run/media/me/USB/photo.jpg")));
+        assert!(!is_system_path(Path::new("/media/me/USB/photo.jpg")));
+        assert!(is_system_path(Path::new("/run/user/1000/doc")));
+        assert!(is_system_path(Path::new("/proc/1/maps")));
+        assert!(!is_system_path(Path::new("/running/notes.txt")), "a prefix of a name is not the folder");
     }
 }

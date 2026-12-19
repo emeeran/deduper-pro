@@ -731,10 +731,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
                 {
                     let mut s = app2.state.borrow_mut();
                     let Some(r) = s.result.clone() else { return };
-                    if r.files[f].reference {
-                        // Protected files are always kept; nothing to change.
-                    }
-                    let remark = s.sel.marked.iter().enumerate().any(|(i, m)| *m && r.groups[g].members.contains(&i));
+                    let remark = r.groups[g].members.iter().any(|&m| s.sel.marked[m]);
                     set_keeper(&r, &mut s.sel, g, f, remark);
                 }
                 ui2.refresh_group(g);
@@ -2160,7 +2157,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                         {
                             let mut s = app.state.borrow_mut();
                             let Some(r) = s.result.clone() else { return };
-                            let remark = s.sel.marked.iter().enumerate().any(|(i, mk)| *mk && r.groups[g].members.contains(&i));
+                            let remark = r.groups[g].members.iter().any(|&k| s.sel.marked[k]);
                             set_keeper(&r, &mut s.sel, g, m, remark);
                         }
                         ui.refresh_group(g);

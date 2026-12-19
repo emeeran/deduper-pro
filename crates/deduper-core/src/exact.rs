@@ -115,18 +115,26 @@ fn fadvise(f: &File, advice: libc::c_int) {
     }
 }
 
-/// Full BLAKE3 hash. Large files use mmap + BLAKE3's multithreaded tree mode.
+/// Full BLAKE3 hash, reading the file in order. Large files are read 8 MiB at a time and each
+/// piece is hashed on every worker (BLAKE3's tree mode). The file is read, not mapped: a mapped
+/// file that shrinks while it is hashed (on a NAS, a download in progress) kills the process.
 pub fn full_hash(path: &Path, size: u64) -> std::io::Result<[u8; 32]> {
-    let f = File::open(path)?;
+    let mut f = File::open(path)?;
     fadvise(&f, libc::POSIX_FADV_SEQUENTIAL);
     let mut hasher = blake3::Hasher::new();
     if size >= 64 << 20 {
-        hasher.update_mmap_rayon(path)?;
+        // Two buffers: the next piece is read while this one is hashed.
+        let (mut cur, mut next) = (vec![0u8; 8 << 20], vec![0u8; 8 << 20]);
+        let mut n = read_full(&mut f, &mut cur)?;
+        while n > 0 {
+            let (read, _) = rayon::join(|| read_full(&mut f, &mut next), || hasher.update_rayon(&cur[..n]));
+            n = read?;
+            std::mem::swap(&mut cur, &mut next);
+        }
     } else {
-        let mut f2 = &f;
         let mut buf = vec![0u8; BUF.min(size as usize + 1).max(BLOCK)];
         loop {
-            let n = f2.read(&mut buf)?;
+            let n = read_full(&mut f, &mut buf)?;
             if n == 0 {
                 break;
             }
@@ -194,7 +202,7 @@ pub fn find_exact(
         }
         let mut by_inode: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
         for i in idxs {
-            by_inode.entry((files[i].dev, files[i].ino)).or_default().push(i);
+            by_inode.entry(files[i].content_id(i)).or_default().push(i);
         }
         let mut reps = Vec::new();
         for (_, v) in by_inode {
@@ -349,4 +357,54 @@ pub fn find_exact(
         .collect();
     groups.sort_by_key(|g| std::cmp::Reverse(files[g[0]].size * (g.len() as u64 - 1)));
     ExactOutput { groups, linked, categories, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FileEntry;
+
+    fn entry(path: &Path, ino: u64, nlink: u64) -> FileEntry {
+        FileEntry {
+            path: path.to_path_buf(),
+            size: std::fs::metadata(path).unwrap().len(),
+            dev: 7,
+            ino,
+            nlink,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            mode: 0o644,
+            category: Category::Other,
+            reference: false,
+            root: 0,
+            media: Default::default(),
+            remote_hashes: vec![],
+        }
+    }
+
+    fn exact_groups(files: &[FileEntry]) -> Vec<Vec<usize>> {
+        let out = find_exact(files, &Cache::disabled(), &AtomicBool::new(false), &mut ScanStats::default(), &|_| {}, false);
+        out.groups
+    }
+
+    #[test]
+    fn a_reused_inode_number_does_not_make_different_files_duplicates() {
+        // Some FUSE and network mounts hand out the same inode number to unrelated files.
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::write(&a, vec![1u8; 50_000]).unwrap();
+        std::fs::write(&b, vec![2u8; 50_000]).unwrap();
+        assert!(exact_groups(&[entry(&a, 42, 1), entry(&b, 42, 1)]).is_empty());
+        // With a real copy of `a` around, `b` must not ride along into its group unread.
+        let copy = d.path().join("copy");
+        std::fs::write(&copy, vec![1u8; 50_000]).unwrap();
+        assert_eq!(exact_groups(&[entry(&a, 42, 1), entry(&b, 42, 1), entry(&copy, 44, 1)]), vec![vec![0, 2]]);
+        // Real hardlinks (more than one link) are still read once and listed together.
+        let c = d.path().join("c");
+        std::fs::hard_link(&a, &c).unwrap();
+        let twin = d.path().join("twin");
+        std::fs::write(&twin, vec![1u8; 50_000]).unwrap();
+        let g = exact_groups(&[entry(&a, 42, 2), entry(&c, 42, 2), entry(&twin, 43, 1)]);
+        assert_eq!(g, vec![vec![0, 1, 2]]);
+    }
 }

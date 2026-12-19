@@ -221,7 +221,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     progress(Progress { stage: Stage::Walking, done: 0, total: 0, bytes: 0, files_seen: 0 });
     let walker = Walker::new(opts, cancel);
     let placeholders = walker.placeholders_handle();
-    let (mut files, walk_errors) = walker.run(&|n, b| progress(Progress { stage: Stage::Walking, done: n, total: 0, bytes: b, files_seen: n }));
+    let (mut files, walk_errors, incomplete) = walker.run(&|n, b| progress(Progress { stage: Stage::Walking, done: n, total: 0, bytes: b, files_seen: n }));
     result.errors.extend(walk_errors);
     let walker_placeholders = placeholders.load(Ordering::Relaxed);
     result.stats.files_seen = files.len() as u64;
@@ -263,11 +263,11 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     // Representatives per inode for media analysis; linked paths are re-attached afterwards.
     let mut inode_members: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
-        inode_members.entry((f.dev, f.ino)).or_default().push(i);
+        inode_members.entry(f.content_id(i)).or_default().push(i);
     }
     let reps_of = |cat: &[Category], files: &[FileEntry]| -> Vec<usize> {
         let mut seen = HashSet::new();
-        (0..files.len()).filter(|&i| cat.contains(&files[i].category) && seen.insert((files[i].dev, files[i].ino))).collect()
+        (0..files.len()).filter(|&i| cat.contains(&files[i].category) && seen.insert(files[i].content_id(i))).collect()
     };
 
     let th = &opts.thresholds;
@@ -472,7 +472,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         let mut members: Vec<usize> = Vec::new();
         let mut sets: HashSet<usize> = HashSet::new();
         for &i in &cluster {
-            for &m in &inode_members[&(files[i].dev, files[i].ino)] {
+            for &m in &inode_members[&files[i].content_id(i)] {
                 members.push(m);
             }
             if let Some(&g) = exact_of.get(&i) {
@@ -519,7 +519,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     for (i, g) in groups.iter_mut().enumerate() {
         g.id = i;
     }
-    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots);
+    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots, &incomplete);
     result.files = files;
     result.groups = groups;
     result.stats.elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -533,7 +533,9 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
 /// Folders whose complete contents (as seen by the scan) match another folder's.
 /// Each file's identity is its exact group; a folder holding any unique file can't be a duplicate.
 /// Signatures are order-free sums of hashed identities, so names and layout don't matter.
-pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: &[Root]) -> Vec<FolderGroup> {
+/// Folders whose whole contents are duplicated elsewhere. `incomplete` lists folders with entries
+/// the scan left out: they, and the folders holding them, are never reported.
+pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: &[Root], incomplete: &[std::path::PathBuf]) -> Vec<FolderGroup> {
     use std::path::{Path, PathBuf};
     let mut id_of: HashMap<usize, usize> = HashMap::new();
     for (gi, g) in exact.iter().enumerate() {
@@ -571,6 +573,16 @@ pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: 
             }
             a.n += 1;
             a.bytes += f.size;
+            if root_paths.contains(&dir) {
+                break;
+            }
+            d = dir.parent();
+        }
+    }
+    for dir in incomplete {
+        let mut d = Some(dir.as_path());
+        while let Some(dir) = d {
+            acc.entry(dir.to_path_buf()).or_default().unique = true;
             if root_paths.contains(&dir) {
                 break;
             }
