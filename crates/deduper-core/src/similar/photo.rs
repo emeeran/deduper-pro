@@ -1,6 +1,6 @@
 //! Photo similarity: EXIF-rotated, downscaled pHash + dHash.
 use super::hashing::{dhash_9x8, hamming, hamming_256, phash_256, phash_32, star_clusters, BkTree};
-use crate::model::{FileEntry, MediaInfo, Thresholds};
+use crate::model::{MediaInfo, Thresholds};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder};
 use std::io::BufReader;
@@ -435,13 +435,6 @@ pub fn cluster_with(items: &[(usize, PhotoPrint)], th: &Thresholds, blocked: &dy
     }
     // Every member must match its group's centre directly (no chains of near-misses).
     star_clusters(items.len(), &edges).into_iter().map(|(c, score)| (c.iter().map(|&k| items[k].0).collect(), score)).collect()
-}
-
-/// Higher is better: resolution first, then sharpness (picks the best frame of a burst).
-pub fn quality_key(f: &FileEntry) -> u64 {
-    let px = f.media.width.unwrap_or(0) as u64 * f.media.height.unwrap_or(0) as u64;
-    let sharp = f.media.sharpness.unwrap_or(0.0).clamp(0.0, 65535.0) as u64;
-    (px << 16) | sharp
 }
 
 #[cfg(test)]

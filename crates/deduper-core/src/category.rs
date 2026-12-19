@@ -8,8 +8,8 @@ pub fn ext_lower(path: &Path) -> String {
 
 pub fn by_extension(ext: &str) -> Category {
     match ext {
-        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf"
-        | "sr2" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw" => Category::Photo,
+        "jpg" | "jpeg" | "jpe" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" => Category::Photo,
+        e if is_raw(e) => Category::Photo,
         "mp4" | "m4v" | "mkv" | "mov" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" | "3gp" | "ts" | "mts" | "m2ts" => Category::Video,
         "mp3" | "flac" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "wav" | "wma" | "alac" | "aiff" | "aif" | "ape" | "wv" => Category::Music,
         "epub" | "mobi" | "azw" | "azw3" | "prc" | "fb2" | "djvu" | "cbz" | "cbr" => Category::Ebook,
@@ -82,5 +82,8 @@ pub fn from_byte(b: u8) -> Option<Category> {
 
 /// Camera RAW formats (decoded through their embedded JPEG preview).
 pub fn is_raw(ext: &str) -> bool {
-    matches!(ext, "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "x3f" | "3fr" | "erf" | "kdc" | "mrw")
+    RAW_EXTS.contains(&ext)
 }
+
+/// Camera RAW file extensions.
+const RAW_EXTS: [&str; 18] = ["cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "raf", "pef", "srw", "x3f", "3fr", "erf", "kdc", "mrw"];

@@ -24,11 +24,6 @@ pub struct HeadRead {
     pub category: Category,
 }
 
-/// xxHash3 of the head, tail and (for files > 1 MiB) a middle block.
-pub fn partial_hash(path: &Path, size: u64) -> std::io::Result<u64> {
-    partial_read(path, size).map(|r| r.partial)
-}
-
 /// Reads a file's samples once: partial hash, type and, for small files, the full hash.
 pub fn partial_read(path: &Path, size: u64) -> std::io::Result<HeadRead> {
     let ext = category::ext_lower(path);

@@ -439,38 +439,19 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
     progress(Progress { stage: Stage::Grouping, done: 0, total: 1, bytes: 0, files_seen: result.stats.files_seen });
 
     // Union files that share size and any checksum (two drives may only share some types).
-    let mut parent: Vec<usize> = (0..files.len()).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
+    let mut dsu = crate::similar::hashing::Dsu::new(files.len());
     let mut first: HashMap<(u64, &str), usize> = HashMap::new();
     for (i, f) in files.iter().enumerate() {
         for h in &f.remote_hashes {
             match first.get(&(f.size, h.as_str())) {
-                Some(&j) => {
-                    let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                    if a != b {
-                        parent[a] = b;
-                    }
-                }
+                Some(&j) => dsu.union(i, j),
                 None => {
                     first.insert((f.size, h.as_str()), i);
                 }
             }
         }
     }
-    let mut sets: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..files.len() {
-        let r = find(&mut parent, i);
-        sets.entry(r).or_default().push(i);
-    }
-    let mut exact: Vec<Vec<usize>> = sets.into_values().filter(|s| s.len() > 1).collect();
-    exact.iter_mut().for_each(|s| s.sort());
-    exact.sort();
+    let exact = dsu.clusters();
     let mut groups: Vec<Group> = exact
         .iter()
         .filter(|g| g.iter().any(|&m| !files[m].reference))

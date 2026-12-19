@@ -169,8 +169,8 @@ pub struct FileEntry {
     pub root: usize,
     /// Media facts gathered by analyzers (for display and keeper rules). Left out of JSON when
     /// there are none, which is most files.
-    #[serde(default, skip_serializing_if = "MediaInfo::is_empty")]
-    pub media: MediaInfo,
+    #[serde(default, skip_serializing_if = "Media::is_empty")]
+    pub media: Media,
     /// For files on a cloud drive: the provider's checksums as "type:hex" (md5, sha1, quickxor…).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_hashes: Vec<String>,
@@ -219,6 +219,63 @@ pub struct MediaInfo {
     /// MusicBrainz recording id from tags, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mbid: Option<String>,
+}
+
+/// A file's media facts, kept only when there are any. Most files have none, so this is one
+/// pointer per file instead of a whole `MediaInfo` (about 150 bytes). Reads see the facts, or
+/// none at all; the first write makes room for them.
+#[derive(Debug, Clone, Default)]
+pub struct Media(Option<Box<MediaInfo>>);
+
+static NO_MEDIA: MediaInfo = MediaInfo {
+    width: None,
+    height: None,
+    duration_s: None,
+    bitrate_kbps: None,
+    lossless: None,
+    title: None,
+    artist: None,
+    taken: None,
+    metadata_fields: 0,
+    sharpness: None,
+    mbid: None,
+};
+
+impl Media {
+    pub fn is_empty(&self) -> bool {
+        self.0.as_deref().is_none_or(MediaInfo::is_empty)
+    }
+}
+
+impl std::ops::Deref for Media {
+    type Target = MediaInfo;
+    fn deref(&self) -> &MediaInfo {
+        self.0.as_deref().unwrap_or(&NO_MEDIA)
+    }
+}
+
+impl std::ops::DerefMut for Media {
+    fn deref_mut(&mut self) -> &mut MediaInfo {
+        self.0.get_or_insert_with(Default::default)
+    }
+}
+
+impl From<MediaInfo> for Media {
+    fn from(m: MediaInfo) -> Media {
+        Media((!m.is_empty()).then(|| Box::new(m)))
+    }
+}
+
+impl Serialize for Media {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Media {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Media, D::Error> {
+        MediaInfo::deserialize(d).map(Media::from)
+    }
 }
 
 impl MediaInfo {
@@ -391,7 +448,7 @@ mod json_tests {
             category: Category::Photo,
             reference: false,
             root: 0,
-            media,
+            media: media.into(),
             remote_hashes: vec![],
         }
     }

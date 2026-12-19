@@ -8,7 +8,6 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -208,9 +207,7 @@ impl<'a> Walker<'a> {
         let ext = category::ext_lower(path);
         let mut category = category::by_extension(&ext);
         if category == Category::Other && self.sniff_unknown {
-            let mut head = [0u8; category::HEAD_LEN];
-            let n = crate::exact::open_for_samples(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
-            category = category::by_magic(&head[..n], &ext).unwrap_or(category);
+            category = crate::exact::sniff(path).unwrap_or(category);
         }
         if !self.opts.categories.is_empty() && !self.opts.categories.contains(&category) {
             return false;

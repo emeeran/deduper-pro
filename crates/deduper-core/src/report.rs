@@ -23,11 +23,6 @@ pub fn csv_field(s: &str) -> String {
     }
 }
 
-/// CSV with one row per file. With a selection, adds whether each file is the keeper or selected.
-pub fn to_csv(r: &ScanResult, sel: Option<&Selection>) -> String {
-    to_csv_full(r, sel, &HashSet::new())
-}
-
 /// The full CSV, which [`from_csv`] reads back: the selection, keepers and excluded groups
 /// (by [`crate::saved::group_key`]) ride along, so a review can go through a spreadsheet and back.
 pub fn to_csv_full(r: &ScanResult, sel: Option<&Selection>, excluded: &HashSet<usize>) -> String {
@@ -191,7 +186,7 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
                     category: cat,
                     reference: truthy(&get(&row, c_prot)),
                     root: 0,
-                    media,
+                    media: media.into(),
                     remote_hashes: get(&row, c_sum).split_whitespace().map(String::from).collect(),
                 });
                 index.insert(p.clone(), files.len() - 1);

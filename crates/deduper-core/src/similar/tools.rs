@@ -8,34 +8,22 @@ fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-pub fn fpcalc() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("fpcalc")).as_ref()
+/// A helper's path, looked up on PATH once, on first use.
+macro_rules! tool {
+    ($name:ident, $find:expr) => {
+        pub fn $name() -> Option<&'static PathBuf> {
+            static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+            P.get_or_init(|| $find).as_ref()
+        }
+    };
 }
-pub fn ffmpeg() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("ffmpeg")).as_ref()
-}
-pub fn ffprobe() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("ffprobe")).as_ref()
-}
-pub fn pdftotext() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("pdftotext")).as_ref()
-}
-pub fn heif_convert() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("heif-dec").or_else(|| which("heif-convert"))).as_ref()
-}
-pub fn rclone() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| std::env::var_os("DEDUPER_RCLONE").map(PathBuf::from).or_else(|| which("rclone"))).as_ref()
-}
-pub fn notify_send() -> Option<&'static PathBuf> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| which("notify-send")).as_ref()
-}
+tool!(fpcalc, which("fpcalc"));
+tool!(ffmpeg, which("ffmpeg"));
+tool!(ffprobe, which("ffprobe"));
+tool!(pdftotext, which("pdftotext"));
+tool!(heif_convert, which("heif-dec").or_else(|| which("heif-convert")));
+tool!(rclone, std::env::var_os("DEDUPER_RCLONE").map(PathBuf::from).or_else(|| which("rclone")));
+tool!(notify_send, which("notify-send"));
 
 /// A unique temporary file path in the user cache (or /tmp), removed when dropped.
 pub struct TempPath(pub PathBuf);

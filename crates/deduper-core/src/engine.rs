@@ -202,7 +202,7 @@ fn analyze<P: Send>(
         match r {
             Ok((p, m)) => {
                 if let Some(m) = m {
-                    files[i].media = m;
+                    files[i].media = m.into();
                 }
                 out.push((i, p));
             }
