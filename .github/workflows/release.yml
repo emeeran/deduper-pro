@@ -25,3 +25,17 @@ jobs:
           files: |
             target/deb/*.deb
             target/rpm/*.rpm
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+        env:
+          LIBRARY_PATH: /opt/homebrew/lib
+      - run: ./scripts/build-macos.sh
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: target/macos/*.dmg

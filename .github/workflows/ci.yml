@@ -37,6 +37,35 @@ jobs:
           path: ${{ runner.temp }}/gui-shots
           if-no-files-found: ignore
 
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p deduper-core
+      - run: cargo build --release
+        env:
+          LIBRARY_PATH: /opt/homebrew/lib
+      - run: ./scripts/build-macos.sh
+      - name: Start the bundled app and command line tool
+        run: |
+          C=target/macos/Deduper.app/Contents
+          $C/MacOS/deduper --version
+          mkdir -p "$RUNNER_TEMP/s" && printf a > "$RUNNER_TEMP/s/1" && printf a > "$RUNNER_TEMP/s/2"
+          # Exit code 1: duplicates found.
+          $C/MacOS/deduper scan --min-size 0 "$RUNNER_TEMP/s" || [ $? = 1 ]
+          # No dylib may still come from Homebrew.
+          ! otool -L $C/MacOS/deduper-gtk $C/Frameworks/*.dylib | grep -E '/opt/homebrew|/usr/local'
+          # The window opens and stays up (a missing library or schema would end it at once).
+          $C/MacOS/deduper-app > "$RUNNER_TEMP/app.log" 2>&1 &
+          sleep 15; cat "$RUNNER_TEMP/app.log"; kill -0 $! && kill $!
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-dmg
+          path: target/macos/*.dmg
+
   deny:
     runs-on: ubuntu-24.04
     steps:

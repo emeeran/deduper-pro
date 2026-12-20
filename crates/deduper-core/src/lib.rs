@@ -15,6 +15,7 @@ pub mod rules;
 pub mod saved;
 pub mod scan;
 pub mod similar;
+pub mod sys;
 pub mod tidy;
 
 pub use filepath::FilePath;

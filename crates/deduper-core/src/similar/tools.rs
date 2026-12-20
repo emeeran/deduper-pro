@@ -3,9 +3,15 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// A helper's path: next to Deduper's own program first (an app bundle or installer may ship
+/// them there), then PATH, then the package managers' folders, which an app started from the
+/// Finder does not have on its PATH.
 fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
+    let file = if cfg!(windows) { format!("{}.exe", name) } else { name.to_string() };
+    let own = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf()));
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let extra: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] } else { &[] };
+    own.into_iter().chain(path).chain(extra.iter().map(PathBuf::from)).map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
 /// A helper's path, looked up on PATH once, on first use.

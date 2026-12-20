@@ -110,7 +110,7 @@ fn find_in_trash(src: &Path, ino: u64) -> Option<PathBuf> {
     let trash = trash_dir_for(src.parent()?).ok()?;
     let name = src.file_name()?.to_string_lossy().into_owned();
     let numbered = format!("{}.", name);
-    fs::read_dir(trash.join("files"))
+    fs::read_dir(trash_files(&trash))
         .ok()?
         .flatten()
         .find(|e| {
@@ -357,8 +357,36 @@ impl Journal {
     }
 }
 
+/// The folder trashed files go in: `files` in a freedesktop Trash, the Trash itself on macOS.
+fn trash_files(trash: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        trash.to_path_buf()
+    } else {
+        trash.join("files")
+    }
+}
+
+/// The Finder's Trash for a path: `~/.Trash` for the home drive, otherwise `.Trashes/$uid` at the
+/// top of the file's own volume. Finder lists both; files moved in by hand carry no "Put Back"
+/// record, so Deduper's own Undo is the way to restore them.
+#[cfg(target_os = "macos")]
+pub fn trash_dir_for(src: &Path) -> std::io::Result<PathBuf> {
+    let dev = fs::symlink_metadata(src)?.dev();
+    if let Some(home) = crate::paths::home() {
+        let t = home.join(".Trash");
+        if fs::metadata(&home).map(|m| m.dev() == dev).unwrap_or(false) {
+            fs::create_dir_all(&t)?;
+            return Ok(t);
+        }
+    }
+    let t = crate::paths::mount_root(src).join(".Trashes").join(unsafe { libc::getuid() }.to_string());
+    fs::create_dir_all(&t)?;
+    Ok(t)
+}
+
 /// Find (or create) the freedesktop trash for a path: home trash on the same filesystem,
 /// otherwise `$topdir/.Trash-$uid` on the file's own volume.
+#[cfg(not(target_os = "macos"))]
 pub fn trash_dir_for(src: &Path) -> std::io::Result<PathBuf> {
     let dev = fs::symlink_metadata(src)?.dev();
     let home_trash = crate::paths::data_home().map(|d| d.join("Trash"));
@@ -405,22 +433,31 @@ fn local_iso_time() -> String {
 /// Move a file to the trash; returns the path of the trashed file.
 pub fn trash_file(src: &Path) -> std::io::Result<PathBuf> {
     let slot = reserve_trash(src)?;
-    fs::File::open(&slot.info)?.sync_all()?;
+    if let Some(info) = &slot.info {
+        fs::File::open(info)?.sync_all()?;
+    }
     slot.fill(src)
 }
 
 /// A name taken in the Trash: its `.trashinfo` is written (not yet synced) and `dst` is where the
-/// file goes. The info file is the reservation, so names never collide.
+/// file goes. The info file is the reservation, so names never collide. macOS keeps no info file:
+/// the name is held in `TAKEN` until the file is in.
 struct TrashSlot {
-    info: PathBuf,
+    info: Option<PathBuf>,
     dst: PathBuf,
 }
+
+/// Trash names reserved by this process and not yet filled (macOS).
+static TAKEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 impl TrashSlot {
     /// Move the file in; on failure the reservation is released.
     fn fill(self, src: &Path) -> std::io::Result<PathBuf> {
         match fs::rename(src, &self.dst) {
-            Ok(()) => Ok(self.dst),
+            Ok(()) => {
+                self.untake();
+                Ok(self.dst)
+            }
             Err(e) => {
                 self.release();
                 Err(e)
@@ -429,7 +466,16 @@ impl TrashSlot {
     }
 
     fn release(self) {
-        let _ = fs::remove_file(&self.info);
+        if let Some(info) = &self.info {
+            let _ = fs::remove_file(info);
+        }
+        self.untake();
+    }
+
+    fn untake(&self) {
+        if self.info.is_none() {
+            TAKEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != &self.dst);
+        }
     }
 }
 
@@ -439,6 +485,16 @@ fn reserve_trash(src: &Path) -> std::io::Result<TrashSlot> {
     let mut i = 0;
     loop {
         let candidate = if i == 0 { name.clone() } else { format!("{}.{}", name, i) };
+        if cfg!(target_os = "macos") {
+            let dst = trash.join(&candidate);
+            let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+            if dst.symlink_metadata().is_err() && !taken.contains(&dst) {
+                taken.push(dst.clone());
+                return Ok(TrashSlot { info: None, dst });
+            }
+            i += 1;
+            continue;
+        }
         let info = trash.join("info").join(format!("{}.trashinfo", candidate));
         match fs::OpenOptions::new().write(true).create_new(true).open(&info) {
             Ok(mut f) => {
@@ -446,7 +502,7 @@ fn reserve_trash(src: &Path) -> std::io::Result<TrashSlot> {
                     let _ = fs::remove_file(&info);
                     return Err(e);
                 }
-                return Ok(TrashSlot { info, dst: trash.join("files").join(&candidate) });
+                return Ok(TrashSlot { info: Some(info), dst: trash.join("files").join(&candidate) });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => i += 1,
             Err(e) => return Err(e),
@@ -457,15 +513,14 @@ fn reserve_trash(src: &Path) -> std::io::Result<TrashSlot> {
 /// Make freshly written `.trashinfo` files durable: one `syncfs` per Trash drive instead of an
 /// fsync per file (falls back to per-file fsync where syncfs fails).
 fn sync_trash_infos(slots: &[&TrashSlot]) {
-    use std::os::unix::io::AsRawFd;
-    let mut dirs: Vec<&Path> = slots.iter().filter_map(|s| s.info.parent()).collect();
+    let mut dirs: Vec<&Path> = slots.iter().filter_map(|s| s.info.as_deref()?.parent()).collect();
     dirs.sort();
     dirs.dedup();
     for dir in dirs {
-        let synced = fs::File::open(dir).map(|d| unsafe { libc::syncfs(d.as_raw_fd()) } == 0).unwrap_or(false);
+        let synced = crate::sys::sync_file_system(dir);
         if !synced {
-            for s in slots.iter().filter(|s| s.info.parent() == Some(dir)) {
-                if let Ok(f) = fs::File::open(&s.info) {
+            for info in slots.iter().filter_map(|s| s.info.as_deref()).filter(|i| i.parent() == Some(dir)) {
+                if let Ok(f) = fs::File::open(info) {
                     let _ = f.sync_all();
                 }
             }
@@ -487,6 +542,9 @@ fn release_orphan_info(src: &Path, dst: &Path) {
 }
 
 fn trash_info_for(trashed: &Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
     let name = trashed.file_name()?.to_string_lossy().into_owned();
     Some(trashed.parent()?.parent()?.join("info").join(format!("{}.trashinfo", name)))
 }
@@ -711,20 +769,13 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     Ok(rep)
 }
 
-/// Replace `src` with a copy-on-write clone of `keeper` (FICLONE), keeping src's mode and mtime.
+/// Replace `src` with a copy-on-write clone of `keeper` (FICLONE; clonefile on macOS), keeping src's mode and mtime.
 /// Fails cleanly (leaving src untouched) on file systems without clone support.
 pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::io::AsRawFd;
-    const FICLONE: libc::c_ulong = 0x4004_9409;
     let tmp = src.with_file_name(format!(".{}.deduper-clone", src.file_name().unwrap_or_default().to_string_lossy()));
     let res = (|| -> std::io::Result<()> {
-        let from = fs::File::open(keeper)?;
-        let to = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        // SAFETY: both descriptors are open for the duration of the call.
-        if unsafe { libc::ioctl(to.as_raw_fd(), FICLONE as _, from.as_raw_fd()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        let to = crate::sys::clone_into(keeper, &tmp)?;
         fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o7777))?;
         to.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64))?;
         to.sync_all()?;
@@ -735,7 +786,7 @@ pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> s
     }
     res.map_err(|e| {
         if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EXDEV) || e.raw_os_error() == Some(libc::EINVAL) {
-            std::io::Error::new(e.kind(), "this file system does not support copy-on-write clones (use btrfs, XFS or bcachefs)")
+            std::io::Error::new(e.kind(), format!("this file system does not support copy-on-write clones (use {})", crate::sys::CLONE_FILE_SYSTEMS))
         } else {
             e
         }

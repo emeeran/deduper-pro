@@ -82,6 +82,9 @@ impl Plan {
 }
 
 /// System locations Deduper refuses to touch unless explicitly allowed.
+#[cfg(target_os = "macos")]
+pub const PROTECTED: &[&str] = &["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/opt", "/private", "/etc", "/var", "/dev", "/cores"];
+#[cfg(not(target_os = "macos"))]
 pub const PROTECTED: &[&str] =
     &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
 

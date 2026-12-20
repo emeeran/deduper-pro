@@ -6,7 +6,6 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -53,7 +52,7 @@ pub fn partial_read(path: &Path, size: u64) -> std::io::Result<HeadRead> {
 /// (often 4 MiB) on a network share.
 pub fn open_for_samples(path: &Path) -> std::io::Result<File> {
     let f = File::open(path)?;
-    fadvise(&f, libc::POSIX_FADV_RANDOM);
+    crate::sys::advise(&f, crate::sys::Advice::Samples);
     Ok(f)
 }
 
@@ -104,18 +103,12 @@ fn read_full_at(f: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize>
     Ok(off)
 }
 
-fn fadvise(f: &File, advice: libc::c_int) {
-    unsafe {
-        libc::posix_fadvise(f.as_raw_fd(), 0, 0, advice);
-    }
-}
-
 /// Full BLAKE3 hash, reading the file in order. Large files are read 8 MiB at a time and each
 /// piece is hashed on every worker (BLAKE3's tree mode). The file is read, not mapped: a mapped
 /// file that shrinks while it is hashed (on a NAS, a download in progress) kills the process.
 pub fn full_hash(path: &Path, size: u64) -> std::io::Result<[u8; 32]> {
     let mut f = File::open(path)?;
-    fadvise(&f, libc::POSIX_FADV_SEQUENTIAL);
+    crate::sys::advise(&f, crate::sys::Advice::Sequential);
     let mut hasher = blake3::Hasher::new();
     if size >= 64 << 20 {
         // Two buffers: the next piece is read while this one is hashed.
@@ -137,7 +130,7 @@ pub fn full_hash(path: &Path, size: u64) -> std::io::Result<[u8; 32]> {
         }
     }
     // Don't push the user's working set out of the page cache.
-    fadvise(&f, libc::POSIX_FADV_DONTNEED);
+    crate::sys::advise(&f, crate::sys::Advice::Done);
     Ok(*hasher.finalize().as_bytes())
 }
 

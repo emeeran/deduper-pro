@@ -24,7 +24,10 @@ pub struct Outside {
 }
 
 /// Paths that are never scanned, whatever the user picks.
+#[cfg(not(target_os = "macos"))]
 pub const SYSTEM_PATHS: &[&str] = &["/proc", "/sys", "/dev", "/run", "/boot", "/snap", "/lost+found"];
+#[cfg(target_os = "macos")]
+pub const SYSTEM_PATHS: &[&str] = &["/dev", "/System", "/private/var/vm", "/Volumes/Recovery", "/.Spotlight-V100", "/.fseventsd"];
 
 /// Whether a path lies in a system folder. Removable drives mount under /run/media on many
 /// systems (Fedora, Arch, openSUSE), so that part of /run is scanned.
@@ -261,7 +264,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::is_system_path;
     use std::path::Path;
