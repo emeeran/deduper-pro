@@ -288,7 +288,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             &mut errs,
             photo::PhotoPrint::from_bytes,
             |p| p.to_bytes(),
-            |f| photo::fingerprint(&f.path),
+            |f| photo::fingerprint(&f.path.to_path_buf()),
         );
         result.stats.analyzed_media += items.len() as u64;
         // A RAW file and the JPEG the camera saved next to it are one shot, not duplicates.
@@ -303,8 +303,8 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         for v in stems.values().filter(|v| v.len() > 1) {
             for &a in v {
                 for &b in v {
-                    let ra = crate::category::is_raw(&crate::category::ext_lower(&files[a].path));
-                    let rb = crate::category::is_raw(&crate::category::ext_lower(&files[b].path));
+                    let ra = crate::category::is_raw(&crate::category::ext_lower(&files[a].path.to_path_buf()));
+                    let rb = crate::category::is_raw(&crate::category::ext_lower(&files[b].path.to_path_buf()));
                     if ra != rb {
                         pairs.insert((a, b));
                     }
@@ -335,7 +335,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             &mut errs,
             audio::AudioPrint::from_bytes,
             |p| p.to_bytes(),
-            |f| audio::fingerprint(&f.path),
+            |f| audio::fingerprint(&f.path.to_path_buf()),
         );
         result.stats.analyzed_media += items.len() as u64;
         for (c, s) in audio::cluster(&items, th) {
@@ -359,7 +359,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
                 &mut errs,
                 video::VideoPrint::from_bytes,
                 |p| p.to_bytes(),
-                |f| video::fingerprint(&f.path),
+                |f| video::fingerprint(&f.path.to_path_buf()),
             );
             result.stats.analyzed_media += items.len() as u64;
             for (c, s) in video::cluster(&items, th) {
@@ -372,7 +372,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
         let idxs: Vec<usize> = reps_of(&[Category::Document, Category::Ebook], &files)
             .into_iter()
             .filter(|&i| {
-                let e = crate::category::ext_lower(&files[i].path);
+                let e = crate::category::ext_lower(&files[i].path.to_path_buf());
                 matches!(
                     e.as_str(),
                     "txt"
@@ -409,7 +409,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
             &mut errs,
             docs::DocPrint::from_bytes,
             |p| p.to_bytes(),
-            |f| docs::fingerprint(&f.path, f.category),
+            |f| docs::fingerprint(&f.path.to_path_buf(), f.category),
         );
         result.stats.analyzed_media += items.len() as u64;
         for (c, s) in docs::cluster(&items, th) {
@@ -421,7 +421,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     if opts.modes.names && !cancel.load(Ordering::Relaxed) {
         let mut by_name: HashMap<(Category, String), Vec<usize>> = HashMap::new();
         for (i, f) in files.iter().enumerate() {
-            let key = crate::rules::normalized_name(&f.path);
+            let key = crate::rules::normalized_name(&f.path.to_path_buf());
             if key.chars().filter(|c| c.is_alphabetic()).count() >= 4 {
                 by_name.entry((f.category, key)).or_default().push(i);
             }

@@ -255,10 +255,10 @@ impl SavedReview {
         let in_group: HashSet<usize> = r.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
         for &i in &in_group {
             let f = &r.files[i];
-            if crate::cloud::is_cloud_path(&f.path) {
+            if crate::cloud::is_cloud_path(&f.path.to_path_buf()) {
                 continue;
             }
-            match std::fs::symlink_metadata(&f.path) {
+            match std::fs::symlink_metadata(f.path.to_path_buf()) {
                 Err(_) => gone[i] = true,
                 Ok(md) if !md.file_type().is_file() => gone[i] = true,
                 Ok(md) => {
@@ -341,14 +341,16 @@ pub fn load(path: &Path) -> Result<SavedReview, String> {
     // tree takes several times the memory of the result itself.
     let head: Head = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper file: {}", e))?;
     if head.format.as_deref() == Some(FORMAT) {
-        let rev: SavedReview = serde_json::from_str(&txt).map_err(|e| format!("damaged saved review: {}", e))?;
+        let mut rev: SavedReview = serde_json::from_str(&txt).map_err(|e| format!("damaged saved review: {}", e))?;
+        rev.result.share_folders();
         let ok = rev.selection.marked.len() == rev.result.files.len() && rev.selection.keeper.len() == rev.result.groups.len();
         if !ok {
             return Err("damaged saved review: the selection does not match the results".into());
         }
         return Ok(rev);
     }
-    let r: ScanResult = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper results file: {}", e))?;
+    let mut r: ScanResult = serde_json::from_str(&txt).map_err(|e| format!("not a Deduper results file: {}", e))?;
+    r.share_folders();
     let sel = auto_select(&r, &default_rules(), false);
     let saved_at =
         std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);

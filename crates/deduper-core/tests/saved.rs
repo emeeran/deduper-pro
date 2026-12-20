@@ -55,8 +55,8 @@ fn save_exclude_reopen_and_recheck() {
     let gb = r.groups.iter().position(|g| r.files[g.members[0]].path.ends_with("b.bin")).unwrap();
     let gc = r.groups.iter().position(|g| r.files[g.members[0]].path.ends_with("c.bin")).unwrap();
     let b_marked: Vec<usize> = r.groups[gb].members.iter().copied().filter(|&m| sel.marked[m]).collect();
-    fs::remove_file(&r.files[b_marked[0]].path).unwrap();
-    let c_keeper = &r.files[sel.keeper[gc]].path;
+    fs::remove_file(r.files[b_marked[0]].path.to_path_buf()).unwrap();
+    let c_keeper = &r.files[sel.keeper[gc]].path.to_path_buf();
     std::thread::sleep(std::time::Duration::from_millis(20));
     write(c_keeper, &blob(99, 20_002));
 

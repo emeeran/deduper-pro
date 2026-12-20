@@ -214,7 +214,7 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
     if files.is_empty() {
         return Err("no files found in this CSV".into());
     }
-    let n_cloud = files.iter().filter(|f| crate::cloud::is_cloud_path(&f.path)).count();
+    let n_cloud = files.iter().filter(|f| crate::cloud::is_cloud_path(&f.path.to_path_buf())).count();
     if n_cloud > 0 && n_cloud < files.len() {
         return Err("this CSV mixes cloud drive and local files; import them separately".into());
     }
@@ -245,6 +245,7 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
         roots.push(Root { path: common, reference: false });
     }
     let mut r = ScanResult { options_roots: roots, files, ..Default::default() };
+    r.share_folders();
     let mut excluded = Vec::new();
     let mut keepers = Vec::new();
     for label in &order {

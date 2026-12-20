@@ -1876,7 +1876,7 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
         "Keep This One"
     });
 
-    let is_cloud = deduper_core::cloud::is_cloud_path(&file.path);
+    let is_cloud = deduper_core::cloud::is_cloud_path(&file.path.to_path_buf());
     if is_cloud {
         p.open_btn.set_sensitive(false);
         p.reveal_btn.set_sensitive(false);
@@ -2207,7 +2207,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 name.set_selectable(true);
                 inner.append(&name);
                 let mut facts: Vec<(&str, String, bool)> = vec![
-                    ("Folder", home_relative(file.path.parent().unwrap_or(&file.path)), false),
+                    ("Folder", home_relative(file.path.parent().unwrap_or(&file.path.to_path_buf())), false),
                     ("Size", fmt_size(file.size), sizes.len() > 1 && file.size == best_size),
                     ("Modified", fmt_time_ns(file.mtime_ns), false),
                 ];

@@ -138,7 +138,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
             if f.reference {
                 return Err(format!("{} is in a protected folder and cannot be changed.", f.path.display()));
             }
-            if !allow_system && is_protected(&f.path) {
+            if !allow_system && is_protected(&f.path.to_path_buf()) {
                 return Err(format!("{} is in a system folder. Deduper does not change system files.", f.path.display()));
             }
             let kf = &r.files[keeper];
@@ -177,7 +177,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                         dir.clone()
                     } else {
                         let chosen = per_volume.entry(f.dev).or_insert_with(|| {
-                            let root = crate::paths::mount_root(&f.path);
+                            let root = crate::paths::mount_root(&f.path.to_path_buf());
                             let cand = root.join("dupes-found");
                             let same_drive = crate::paths::device_of(&cand) == Some(f.dev);
                             if same_drive && crate::paths::writable(&cand) {
@@ -197,7 +197,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
                     if !dest_roots.contains(&root) {
                         dest_roots.push(root);
                     }
-                    Some(move_destination(&base, &batch, &f.path))
+                    Some(move_destination(&base, &batch, &f.path.to_path_buf()))
                 }
                 _ => None,
             };

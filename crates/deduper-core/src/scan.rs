@@ -105,7 +105,7 @@ impl<'a> Walker<'a> {
             match fs::metadata(path) {
                 Ok(md) if md.is_dir() => self.walk_dir(path, *idx, md.dev(), &skip, on_progress),
                 Ok(md) if md.is_file() => {
-                    self.visit_file(path, *idx, &md);
+                    self.visit_file(path, *idx, &md, None);
                 }
                 Ok(_) => {}
                 Err(e) => self.errors.lock().unwrap().push((path.clone(), e.to_string())),
@@ -139,6 +139,8 @@ impl<'a> Walker<'a> {
             }
         };
         let mut subdirs = Vec::new();
+        // Every file of this folder shares one copy of its path.
+        let shared = std::sync::Arc::new(dir.to_path_buf());
         // Whether every entry was taken: a folder with anything left out (too small, hidden,
         // excluded, unreadable) cannot be called a copy of another folder. A link is never acted
         // on, so it is compared by its target instead.
@@ -191,7 +193,7 @@ impl<'a> Walker<'a> {
                     subdirs.push(path);
                     true
                 } else if md.is_file() {
-                    let kept = self.visit_file(&path, root, &md);
+                    let kept = self.visit_file(&path, root, &md, Some(&shared));
                     let n = self.seen.load(Ordering::Relaxed);
                     if n.is_multiple_of(2048) {
                         on_progress(n, self.bytes.load(Ordering::Relaxed));
@@ -210,7 +212,8 @@ impl<'a> Walker<'a> {
     }
 
     /// Lists a file for the scan; false when it is left out (size limits, cloud placeholder, type).
-    fn visit_file(&self, path: &Path, root: usize, md: &fs::Metadata) -> bool {
+    /// `dir` is the file's folder, shared with its other files.
+    fn visit_file(&self, path: &Path, root: usize, md: &fs::Metadata, dir: Option<&std::sync::Arc<PathBuf>>) -> bool {
         self.seen.fetch_add(1, Ordering::Relaxed);
         self.bytes.fetch_add(md.len(), Ordering::Relaxed);
         let size = md.len();
@@ -236,7 +239,10 @@ impl<'a> Walker<'a> {
             return false;
         }
         let entry = FileEntry {
-            path: path.into(),
+            path: match (dir, path.file_name()) {
+                (Some(d), Some(name)) => crate::FilePath::new(d.clone(), name),
+                _ => path.into(),
+            },
             size,
             dev: md.dev(),
             ino: md.ino(),

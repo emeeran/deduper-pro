@@ -222,7 +222,8 @@ pub fn find_exact(
         // Only files that must really be read are put in on-disk order; cached ones cost nothing.
         let (cached, uncached): (Vec<usize>, Vec<usize>) =
             flat.iter().partition(|&&i| cache.get(&files[i], Kind::Partial).is_some_and(|v| partial_from_bytes(&v).is_some()));
-        let mut keyed: Vec<(u64, usize)> = uncached.iter().map(|&i| (crate::paths::physical_offset(&files[i].path).unwrap_or(u64::MAX), i)).collect();
+        let mut keyed: Vec<(u64, usize)> =
+            uncached.iter().map(|&i| (crate::paths::physical_offset(&files[i].path.to_path_buf()).unwrap_or(u64::MAX), i)).collect();
         keyed.sort();
         flat = cached.into_iter().chain(keyed.into_iter().map(|(_, i)| i)).collect();
     }
@@ -241,14 +242,14 @@ pub fn find_exact(
                 // Rows from older versions carry no type: one with no type from its extension
                 // either gets it from its first bytes, once.
                 if c.is_none() && f.category == Category::Other {
-                    if let Ok(t) = sniff(&f.path) {
+                    if let Ok(t) = sniff(&f.path.to_path_buf()) {
                         cache.put(f, Kind::Partial, partial_to_bytes(h, t));
                         c = Some(t);
                     }
                 }
                 Ok((h, c, None))
             } else {
-                let r = partial_read(&f.path, f.size).map_err(|e| e.to_string());
+                let r = partial_read(&f.path.to_path_buf(), f.size).map_err(|e| e.to_string());
                 if let Ok(h) = &r {
                     cache.put(f, Kind::Partial, partial_to_bytes(h.partial, h.category));
                     if let Some(full) = h.full {
@@ -318,7 +319,7 @@ pub fn find_exact(
                 hits.fetch_add(1, Ordering::Relaxed);
                 Ok(v.try_into().unwrap())
             } else {
-                let r = full_hash(&f.path, f.size).map_err(|e| e.to_string());
+                let r = full_hash(&f.path.to_path_buf(), f.size).map_err(|e| e.to_string());
                 if let Ok(h) = r {
                     cache.put(f, Kind::Full, h.to_vec());
                 }

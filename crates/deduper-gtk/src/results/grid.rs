@@ -283,7 +283,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             let num = ui.group_number(g);
             meta.set_text(&format!("Group {} · {}", num, fmt_size(file.size)));
             icon.set_icon_name(Some(super::category_icon(file.category)));
-            let visual = matches!(file.category, Category::Photo | Category::Video) && !deduper_core::cloud::is_cloud_path(&file.path);
+            let visual = matches!(file.category, Category::Photo | Category::Video) && !deduper_core::cloud::is_cloud_path(&file.path.to_path_buf());
             icon.set_visible(!visual);
             pic.set_visible(visual);
             if visual {

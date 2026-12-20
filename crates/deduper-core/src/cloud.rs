@@ -494,6 +494,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
         result.notes.push("Cloud scans find exact copies only. Similar photos, music, videos and documents need the files on this computer.".into());
     }
     result.files = files;
+    result.share_folders();
     result.groups = groups;
     result.stats.elapsed_ms = t0.elapsed().as_millis() as u64;
     if cancel.load(Ordering::Relaxed) {

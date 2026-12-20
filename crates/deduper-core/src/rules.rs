@@ -81,8 +81,11 @@ fn score(rule: &Rule, f: &FileEntry) -> i128 {
         Rule::RichestMetadata => f.media.metadata_fields as i128,
         Rule::Oldest => -(f.mtime_ns as i128),
         Rule::Newest => f.mtime_ns as i128,
-        Rule::ShortestPath => -(f.path.components().count() as i128 * 10_000 + f.path.as_os_str().len() as i128),
-        Rule::NoCopyMarkers => -(has_copy_marker(&f.path) as i128),
+        Rule::ShortestPath => {
+            let p = f.path.to_path_buf();
+            -(p.components().count() as i128 * 10_000 + p.as_os_str().len() as i128)
+        }
+        Rule::NoCopyMarkers => -(has_copy_marker(&f.path.to_path_buf()) as i128),
         Rule::Largest => f.size as i128,
     }
 }
@@ -177,7 +180,7 @@ pub fn mark_group(r: &ScanResult, sel: &mut Selection, gi: usize) {
     let kf = &r.files[k];
     for &m in &g.members {
         let f = &r.files[m];
-        sel.marked[m] = m != k && !f.reference && !(f.dev == kf.dev && f.ino == kf.ino) && !raw_companion(&kf.path, &f.path);
+        sel.marked[m] = m != k && !f.reference && !(f.dev == kf.dev && f.ino == kf.ino) && !raw_companion(&kf.path.to_path_buf(), &f.path.to_path_buf());
     }
 }
 

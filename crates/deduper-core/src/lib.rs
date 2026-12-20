@@ -6,6 +6,7 @@ pub mod cloud;
 pub mod engine;
 pub mod exact;
 pub mod exec;
+pub mod filepath;
 pub mod model;
 pub mod paths;
 pub mod plan;
@@ -16,4 +17,5 @@ pub mod scan;
 pub mod similar;
 pub mod tidy;
 
+pub use filepath::FilePath;
 pub use model::*;

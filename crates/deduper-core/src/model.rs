@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Broad content category, decided by magic bytes first and extension second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
@@ -157,7 +157,7 @@ impl Default for ScanOptions {
 /// some files have.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
-    pub path: Box<Path>,
+    pub path: crate::filepath::FilePath,
     pub size: u64,
     pub dev: u64,
     pub ino: u64,
@@ -364,6 +364,12 @@ pub struct FolderGroup {
 }
 
 impl ScanResult {
+    /// Makes the files' paths share their folders. Paths read from a file or a listing each
+    /// come with a folder of their own; a scan of this computer shares them already.
+    pub fn share_folders(&mut self) {
+        crate::filepath::share_folders(self.files.iter_mut().map(|f| &mut f.path));
+    }
+
     /// Bytes reclaimable if every group kept exactly one copy.
     pub fn reclaimable(&self) -> u64 {
         self.groups
@@ -387,7 +393,7 @@ impl ScanResult {
         let mut gone: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         for f in changed {
             let Some(e) = self.files.get(f) else { continue };
-            for a in e.path.ancestors().skip(1) {
+            for a in e.path.dir().ancestors() {
                 if dirs.contains(a) {
                     gone.insert(a.to_path_buf());
                 }
@@ -464,7 +470,7 @@ mod json_tests {
 
     fn entry(media: MediaInfo) -> FileEntry {
         FileEntry {
-            path: Path::new("/x/a.jpg").into(),
+            path: std::path::Path::new("/x/a.jpg").into(),
             size: 1,
             dev: 1,
             ino: 2,
