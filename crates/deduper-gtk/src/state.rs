@@ -271,7 +271,7 @@ impl App {
             view_grid: false,
             sidebar_hidden: s.sidebar_hidden,
             full_speed: s.full_speed,
-            roots: roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
+            roots: roots.iter().map(|r| (r.path.to_path_buf(), r.reference)).collect(),
             mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
             min_size: s.min_size,
             max_size: s.max_size,
@@ -319,7 +319,7 @@ impl App {
         let s = self.state.borrow();
         Profile {
             name: name.to_string(),
-            roots: s.roots.iter().map(|r| (r.path.clone(), r.reference)).collect(),
+            roots: s.roots.iter().map(|r| (r.path.to_path_buf(), r.reference)).collect(),
             mode: ScanMode::ALL.iter().position(|m| *m == s.mode).unwrap_or(0),
             min_size: s.min_size,
             max_size: s.max_size,

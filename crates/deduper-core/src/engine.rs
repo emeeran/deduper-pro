@@ -207,7 +207,7 @@ fn analyze<P: Send>(
                 out.push((i, p));
             }
             Err(e) if e == "cancelled" => {}
-            Err(e) => errors.push((files[i].path.clone(), e)),
+            Err(e) => errors.push((files[i].path.to_path_buf(), e)),
         }
     }
     out

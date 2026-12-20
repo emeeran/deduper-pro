@@ -204,8 +204,8 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
             ops.push(PlanOp {
                 file: m,
                 group: gi,
-                src: f.path.clone(),
-                keeper: kf.path.clone(),
+                src: f.path.to_path_buf(),
+                keeper: kf.path.to_path_buf(),
                 exact: identical,
                 size: f.size,
                 mtime_ns: f.mtime_ns,

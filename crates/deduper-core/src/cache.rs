@@ -269,7 +269,7 @@ mod tests {
 
     fn file(ino: u64) -> FileEntry {
         FileEntry {
-            path: format!("/x/{}", ino).into(),
+            path: std::path::PathBuf::from(format!("/x/{}", ino)).into(),
             size: 10,
             dev: 1,
             ino,
@@ -281,7 +281,7 @@ mod tests {
             reference: false,
             root: 0,
             media: Default::default(),
-            remote_hashes: vec![],
+            remote_hashes: Box::default(),
         }
     }
 

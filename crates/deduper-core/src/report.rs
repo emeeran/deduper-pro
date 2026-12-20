@@ -173,12 +173,12 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
                 media.duration_s = get(&row, c_dur).parse().ok();
                 media.bitrate_kbps = get(&row, c_br).parse().ok();
                 files.push(FileEntry {
-                    path: p.clone(),
+                    path: p.clone().into(),
                     size,
                     dev: md.as_ref().map(|m| m.dev()).unwrap_or(0),
                     // A missing file gets an impossible inode, so the re-check treats it as gone.
                     ino: md.as_ref().map(|m| m.ino()).unwrap_or(0),
-                    nlink: md.as_ref().map(|m| m.nlink()).unwrap_or(1),
+                    nlink: md.as_ref().map(|m| m.nlink().min(u32::MAX as u64) as u32).unwrap_or(1),
                     // Without a recorded time, the file as it is now is what was reviewed.
                     mtime_ns: mtime_csv.or(disk_mtime).unwrap_or(0),
                     ctime_ns: md.as_ref().map(|m| m.ctime() * 1_000_000_000 + m.ctime_nsec()).unwrap_or(0),
@@ -231,7 +231,7 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
                     roots.len() - 1
                 }
             };
-            f.root = ri;
+            f.root = ri as u32;
         }
     } else {
         let mut common: PathBuf = files[0].path.parent().map(|p| p.to_path_buf()).unwrap_or_default();

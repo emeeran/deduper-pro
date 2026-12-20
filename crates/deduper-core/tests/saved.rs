@@ -140,7 +140,7 @@ fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
         .collect::<Vec<_>>()
         .join("\r\n")
         .replace(";false;false;false", ";false;true;false");
-    let gone = r.files.iter().find(|f| f.path.to_string_lossy().contains("copy 2/c.bin")).unwrap().path.clone();
+    let gone = r.files.iter().find(|f| f.path.to_string_lossy().contains("copy 2/c.bin")).unwrap().path.to_path_buf();
     fs::remove_file(&gone).unwrap();
     let mut ed = from_csv(&semi, "edited").unwrap();
     ed.refresh();

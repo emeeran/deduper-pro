@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Broad content category, decided by magic bytes first and extension second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
@@ -152,28 +152,30 @@ impl Default for ScanOptions {
     }
 }
 
-/// A regular file found by the walker. Never mutated after the scan.
+/// A regular file found by the walker. Never mutated after the scan. A scan holds one per file,
+/// so it is kept small: no spare capacity in the path, 32-bit counts, nothing inline that only
+/// some files have.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
-    pub path: PathBuf,
+    pub path: Box<Path>,
     pub size: u64,
     pub dev: u64,
     pub ino: u64,
-    pub nlink: u64,
+    pub nlink: u32,
     pub mtime_ns: i64,
     pub ctime_ns: i64,
     pub mode: u32,
     pub category: Category,
     pub reference: bool,
     /// Index of the root this file was found under.
-    pub root: usize,
+    pub root: u32,
     /// Media facts gathered by analyzers (for display and keeper rules). Left out of JSON when
     /// there are none, which is most files.
     #[serde(default, skip_serializing_if = "Media::is_empty")]
     pub media: Media,
     /// For files on a cloud drive: the provider's checksums as "type:hex" (md5, sha1, quickxor…).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remote_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    pub remote_hashes: Box<[String]>,
 }
 
 impl FileEntry {
@@ -462,7 +464,7 @@ mod json_tests {
 
     fn entry(media: MediaInfo) -> FileEntry {
         FileEntry {
-            path: "/x/a.jpg".into(),
+            path: Path::new("/x/a.jpg").into(),
             size: 1,
             dev: 1,
             ino: 2,
@@ -474,7 +476,7 @@ mod json_tests {
             reference: false,
             root: 0,
             media: media.into(),
-            remote_hashes: vec![],
+            remote_hashes: Box::default(),
         }
     }
 

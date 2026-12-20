@@ -305,7 +305,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
     let t0 = std::time::Instant::now();
     let mut result = ScanResult { options_roots: opts.roots.clone(), ..Default::default() };
     if let Some(local) = opts.roots.iter().find(|r| !is_cloud_path(&r.path)) {
-        result.errors.push((local.path.clone(), "Cloud drives and folders on this computer can't be scanned together. Scan them separately.".into()));
+        result.errors.push((local.path.to_path_buf(), "Cloud drives and folders on this computer can't be scanned together. Scan them separately.".into()));
         return result;
     }
     let kinds = match remotes() {
@@ -324,7 +324,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
         let root_s = root.path.to_string_lossy().into_owned();
         let name = remote_name(&root_s).to_string();
         let Some(kind) = kinds.get(&name) else {
-            result.errors.push((root.path.clone(), format!("There is no cloud drive called \"{}\". Connect it first.", name)));
+            result.errors.push((root.path.to_path_buf(), format!("There is no cloud drive called \"{}\". Connect it first.", name)));
             continue;
         };
         let dev = {
@@ -336,7 +336,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
         let mut cmd = match rclone() {
             Ok(c) => c,
             Err(e) => {
-                result.errors.push((root.path.clone(), e));
+                result.errors.push((root.path.to_path_buf(), e));
                 return result;
             }
         };
@@ -344,7 +344,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
         let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
-                result.errors.push((root.path.clone(), e.to_string()));
+                result.errors.push((root.path.to_path_buf(), e.to_string()));
                 continue;
             }
         };
@@ -401,7 +401,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
                 let f: &mut FileEntry = &mut files[i];
                 if root.reference && !f.reference {
                     f.reference = true;
-                    f.root = ri;
+                    f.root = ri as u32;
                 }
                 continue;
             }
@@ -412,7 +412,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
             }
             seen.insert(fp.clone(), files.len());
             files.push(FileEntry {
-                path: fp,
+                path: fp.into(),
                 size,
                 dev,
                 ino: files.len() as u64 + 1,
@@ -422,9 +422,9 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
                 mode: 0o100644,
                 category,
                 reference: root.reference,
-                root: ri,
+                root: ri as u32,
                 media: Default::default(),
-                remote_hashes: e.hashes,
+                remote_hashes: e.hashes.into(),
             });
         }
         let status = child.wait();
@@ -433,7 +433,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
             break;
         }
         if !status.map(|s| s.success()).unwrap_or(false) {
-            result.errors.push((root.path.clone(), last_line(&err)));
+            result.errors.push((root.path.to_path_buf(), last_line(&err)));
         }
     }
     progress(Progress { stage: Stage::Grouping, done: 0, total: 1, bytes: 0, files_seen: result.stats.files_seen });
@@ -541,7 +541,7 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: &Action) -> Result<Pl
             if f.reference {
                 return Err(format!("{} is in a protected folder and cannot be changed.", f.path.display()));
             }
-            let root = r.options_roots[f.root].path.to_string_lossy().into_owned();
+            let root = r.options_roots[f.root as usize].path.to_string_lossy().into_owned();
             let dst = destination(&root, &batch, &f.path.to_string_lossy());
             let droot = PathBuf::from(join(&root, &format!("dupes-found/{}", batch)));
             if !dest_roots.contains(&droot) {
@@ -550,15 +550,15 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: &Action) -> Result<Pl
             ops.push(PlanOp {
                 file: m,
                 group: gi,
-                src: f.path.clone(),
-                keeper: kf.path.clone(),
+                src: f.path.to_path_buf(),
+                keeper: kf.path.to_path_buf(),
                 exact: true,
                 size: f.size,
                 mtime_ns: f.mtime_ns,
                 ino: f.ino,
                 mode: f.mode,
                 dst: Some(PathBuf::from(dst)),
-                remote_hashes: f.remote_hashes.clone(),
+                remote_hashes: f.remote_hashes.to_vec(),
             });
         }
     }

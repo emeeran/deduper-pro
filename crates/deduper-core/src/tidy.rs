@@ -130,7 +130,7 @@ pub fn trash(items: &[TidyItem], journal: &mut Journal) -> anyhow::Result<ExecRe
     let mut rep = ExecReport { batch_id, ..Default::default() };
     for (seq, it) in items.iter().enumerate() {
         if let Err(why) = still(it) {
-            rep.skipped.push((it.path.clone(), why));
+            rep.skipped.push((it.path.to_path_buf(), why));
             continue;
         }
         journal.conn.execute(
@@ -144,7 +144,7 @@ pub fn trash(items: &[TidyItem], journal: &mut Journal) -> anyhow::Result<ExecRe
             }
             Err(e) => {
                 journal.conn.execute("UPDATE op SET state='failed', error=?3 WHERE batch=?1 AND seq=?2", params![batch_id, seq as i64, e.to_string()])?;
-                rep.failed.push((it.path.clone(), e.to_string()));
+                rep.failed.push((it.path.to_path_buf(), e.to_string()));
             }
         }
     }

@@ -66,7 +66,7 @@ fn finds_copies_by_checksum_moves_them_on_the_drive_and_undoes() {
     assert_eq!(r.groups[0].members.len(), 3);
     assert!(r.notes.iter().any(|n| n.contains("md5")), "{:?}", r.notes);
     let sel = auto_select(&r, &default_rules(), false);
-    let keeper = r.files[sel.keeper[0]].path.clone();
+    let keeper = r.files[sel.keeper[0]].path.to_path_buf();
     assert!(keeper.to_string_lossy().ends_with("Photos/beach.jpg"), "{}", keeper.display());
 
     // Only moves are allowed on a drive.

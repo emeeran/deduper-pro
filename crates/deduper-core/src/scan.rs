@@ -115,6 +115,9 @@ impl<'a> Walker<'a> {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // A path can only be listed once even if roots overlap through symlinks.
         files.dedup_by(|a, b| a.path == b.path);
+        // Growing by doubling leaves up to half the list unused; the list lives as long as the
+        // results do.
+        files.shrink_to_fit();
         let outside = Outside { incomplete: self.incomplete.into_inner().unwrap(), links: self.links.into_inner().unwrap() };
         (files, self.errors.into_inner().unwrap(), outside)
     }
@@ -233,19 +236,19 @@ impl<'a> Walker<'a> {
             return false;
         }
         let entry = FileEntry {
-            path: path.to_path_buf(),
+            path: path.into(),
             size,
             dev: md.dev(),
             ino: md.ino(),
-            nlink: md.nlink(),
+            nlink: md.nlink().min(u32::MAX as u64) as u32,
             mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(),
             ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(),
             mode: md.permissions().mode(),
             category,
             reference: self.opts.roots[root].reference,
-            root,
+            root: root as u32,
             media: Default::default(),
-            remote_hashes: vec![],
+            remote_hashes: Box::default(),
         };
         self.out.lock().unwrap().push(entry);
         true

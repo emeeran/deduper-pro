@@ -169,7 +169,7 @@ fn set_thumb(p: &gtk::Picture, t: Option<&gdk::Texture>) {
 fn render(j: &Job) -> Option<(u32, u32, Vec<u8>)> {
     use deduper_core::similar::photo::decode_small;
     let path = match j.cat {
-        Category::Photo => j.path.clone(),
+        Category::Photo => j.path.to_path_buf(),
         Category::Video => video_still(&j.path, j.duration)?,
         _ => return None,
     };
@@ -287,7 +287,7 @@ pub fn build(app: &Rc<App>, ui: &Rc<Ui>, model: &gtk::SingleSelection) -> gtk::G
             icon.set_visible(!visual);
             pic.set_visible(visual);
             if visual {
-                thumbs.request(&pic, f, file.path.clone(), file.category, file.media.duration_s.unwrap_or(0.0));
+                thumbs.request(&pic, f, file.path.to_path_buf(), file.category, file.media.duration_s.unwrap_or(0.0));
             } else {
                 thumbs.release(&pic);
             }

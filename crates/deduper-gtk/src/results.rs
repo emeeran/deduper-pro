@@ -1860,8 +1860,8 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
     p.current.set(Some((g, f)));
     p.name.set_text(&file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     unsafe {
-        p.open_btn.set_data("path", file.path.clone());
-        p.reveal_btn.set_data("path", file.path.clone());
+        p.open_btn.set_data("path", file.path.to_path_buf());
+        p.reveal_btn.set_data("path", file.path.to_path_buf());
     }
     p.open_btn.set_sensitive(true);
     p.reveal_btn.set_sensitive(true);
@@ -1896,13 +1896,13 @@ fn show_preview(app: &Rc<App>, ui: &Rc<Ui>, g: usize, f: usize) {
                 // Decoded in the background: reading a large photo (or any photo on a slow or
                 // network drive) here would freeze the window.
                 clear_media(&p.media, "image-x-generic-symbolic");
-                let _ = p.photo_tx.try_send((p.photo_gen.get(), file.path.clone()));
+                let _ = p.photo_tx.try_send((p.photo_gen.get(), file.path.to_path_buf()));
             }
             Category::Video => {
                 // A still frame from FFmpeg instead of GTK's GStreamer player: GTK aborts the whole
                 // process when GStreamer's playbin plugin is missing, and a still keeps memory low.
                 clear_media(&p.media, "video-x-generic-symbolic");
-                let path = file.path.clone();
+                let path = file.path.to_path_buf();
                 let dur = file.media.duration_s.unwrap_or(0.0);
                 let media = p.media.clone();
                 let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(1);
@@ -2155,12 +2155,12 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                         Some(tex) => media.append(&still_picture(tex)),
                         None => {
                             clear_media(&media, "image-x-generic-symbolic");
-                            to_decode.push((m, file.path.clone(), media.downgrade()));
+                            to_decode.push((m, file.path.to_path_buf(), media.downgrade()));
                         }
                     },
                     Category::Video => {
                         clear_media(&media, "video-x-generic-symbolic");
-                        let (path, dur, media2) = (file.path.clone(), file.media.duration_s.unwrap_or(0.0), media.clone());
+                        let (path, dur, media2) = (file.path.to_path_buf(), file.media.duration_s.unwrap_or(0.0), media.clone());
                         let (tx, rx) = async_channel::bounded::<Option<PathBuf>>(1);
                         std::thread::spawn(move || {
                             let _ = tx.send_blocking(video_still(&path, dur));
@@ -2261,7 +2261,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 row.set_homogeneous(true);
                 let open_b = gtk::Button::with_label("Open");
                 {
-                    let p = file.path.clone();
+                    let p = file.path.to_path_buf();
                     open_b.connect_clicked(move |_| open(&p));
                 }
                 let keep_b = gtk::Button::with_label(if file.reference {
@@ -2875,7 +2875,7 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                 open_b.set_valign(gtk::Align::Center);
                 {
                     let app = app.clone();
-                    let p = sv.path.clone();
+                    let p = sv.path.to_path_buf();
                     open_b.connect_clicked(move |_| open_saved(&app, p.clone()));
                 }
                 let del = gtk::Button::from_icon_name("user-trash-symbolic");
@@ -2885,7 +2885,7 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                 del.update_property(&[gtk::accessible::Property::Label(&format!("Forget {}", sv.title))]);
                 {
                     let app = app.clone();
-                    let p = sv.path.clone();
+                    let p = sv.path.to_path_buf();
                     del.connect_clicked(move |_| {
                         let _ = std::fs::remove_file(&p);
                         if app.state.borrow().saved_from.as_ref() == Some(&p) {

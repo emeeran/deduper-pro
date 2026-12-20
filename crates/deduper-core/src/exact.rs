@@ -182,43 +182,42 @@ pub fn find_exact(
     let mut errors = Vec::new();
     progress(Progress { stage: Stage::SizeBucketing, done: 0, total: files.len() as u64, bytes: 0, files_seen: files.len() as u64 });
 
-    // 1. Size buckets.
-    let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (i, f) in files.iter().enumerate() {
-        by_size.entry(f.size).or_default().push(i);
-    }
-    // 2. Inode collapse: one representative per (dev, ino).
+    // 1. Size buckets and 2. inode collapse, from one sorted list of indices (no list per size
+    // or per inode: a large tree has hundreds of thousands of each). One representative per
+    // content id is read; hardlinked paths share its result.
+    let mut order: Vec<u32> = (0..files.len() as u32).collect();
+    let key = |i: u32| (files[i as usize].size, files[i as usize].content_id(i as usize));
+    order.sort_unstable_by_key(|&i| key(i));
     let mut linked = Vec::new();
-    let mut candidates: Vec<Vec<usize>> = Vec::new(); // representatives per size
-    let mut members_of: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (_, idxs) in by_size {
-        if idxs.len() < 2 {
+    // Every path of a representative, for those that have more than one.
+    let mut links_of: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut flat: Vec<usize> = Vec::new();
+    for same_size in order.chunk_by(|&a, &b| files[a as usize].size == files[b as usize].size) {
+        if same_size.len() < 2 {
             continue;
         }
-        let mut by_inode: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
-        for i in idxs {
-            by_inode.entry(files[i].content_id(i)).or_default().push(i);
-        }
-        let mut reps = Vec::new();
-        for (_, v) in by_inode {
-            if v.len() > 1 {
+        let start = flat.len();
+        for same in same_size.chunk_by(|&a, &b| key(a) == key(b)) {
+            let rep = same[0] as usize;
+            if same.len() > 1 {
+                let v: Vec<usize> = same.iter().map(|&i| i as usize).collect();
                 linked.push(v.clone());
+                links_of.insert(rep, v);
             }
-            reps.push(v[0]);
-            members_of.insert(v[0], v);
+            flat.push(rep);
         }
-        if reps.len() > 1 {
-            candidates.push(reps);
+        if flat.len() - start < 2 {
+            flat.truncate(start);
         }
     }
-    let cand_count: usize = candidates.iter().map(|c| c.len()).sum();
-    stats.candidates_after_size = cand_count as u64;
+    drop(order);
+    let paths_of = |r: usize| links_of.get(&r).cloned().unwrap_or_else(|| vec![r]);
+    stats.candidates_after_size = flat.len() as u64;
 
     // 3. Partial hash.
     let done = AtomicU64::new(0);
     let hits = AtomicU64::new(0);
     let bytes = AtomicU64::new(0);
-    let mut flat: Vec<usize> = candidates.iter().flatten().copied().collect();
     if disk_order {
         // Only files that must really be read are put in on-disk order; cached ones cost nothing.
         let (cached, uncached): (Vec<usize>, Vec<usize>) =
@@ -227,12 +226,14 @@ pub fn find_exact(
         keyed.sort();
         flat = cached.into_iter().chain(keyed.into_iter().map(|(_, i)| i)).collect();
     }
-    let partial: Vec<(usize, Result<(u64, Option<Category>, Option<[u8; 32]>), String>)> = flat
+    // In `flat` order. The full hash of a small file comes boxed: most files have none.
+    type Partial = Result<(u64, Option<Category>, Option<Box<[u8; 32]>>), String>;
+    let partial: Vec<Partial> = flat
         .par_iter()
         .map(|&i| {
             crate::engine::pause_point(cancel);
             if cancel.load(Ordering::Relaxed) {
-                return (i, Err("cancelled".into()));
+                return Err("cancelled".into());
             }
             let f = &files[i];
             let r = if let Some((h, mut c)) = cache.get(f, Kind::Partial).and_then(|v| partial_from_bytes(&v)) {
@@ -255,7 +256,7 @@ pub fn find_exact(
                     }
                     bytes.fetch_add((BLOCK * 3).min(f.size as usize) as u64, Ordering::Relaxed);
                 }
-                r.map(|h| (h.partial, Some(h.category), h.full))
+                r.map(|h| (h.partial, Some(h.category), h.full.map(Box::new)))
             };
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;
             if d.is_multiple_of(256) {
@@ -267,51 +268,52 @@ pub fn find_exact(
                     files_seen: files.len() as u64,
                 });
             }
-            (i, r)
+            r
         })
         .collect();
     stats.partial_hashed = flat.len() as u64;
-    let mut by_partial: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
     let mut categories = Vec::new();
-    // Full hashes of small files, taken while reading them for the partial hash.
-    let mut read_whole: HashMap<usize, [u8; 32]> = HashMap::new();
-    for (i, r) in partial {
+    // (size, partial hash, place in `flat`), sorted so that collisions sit together.
+    let mut keyed: Vec<(u64, u64, u32)> = Vec::with_capacity(partial.len());
+    for (p, r) in partial.iter().enumerate() {
+        let i = flat[p];
         match r {
-            Ok((h, c, full)) => {
+            Ok((h, c, _)) => {
                 // Hardlinked paths share the content, so they share the type.
-                if let Some(c) = c {
-                    categories.extend(members_of[&i].iter().filter(|&&m| files[m].category != c).map(|&m| (m, c)));
+                if let Some(c) = *c {
+                    match links_of.get(&i) {
+                        Some(all) => categories.extend(all.iter().filter(|&&m| files[m].category != c).map(|&m| (m, c))),
+                        None if files[i].category != c => categories.push((i, c)),
+                        None => {}
+                    }
                 }
-                if let Some(full) = full {
-                    read_whole.insert(i, full);
-                }
-                by_partial.entry((files[i].size, h)).or_default().push(i)
+                keyed.push((files[i].size, *h, p as u32));
             }
-            Err(e) if e != "cancelled" => errors.push((files[i].path.clone(), e)),
+            Err(e) if e != "cancelled" => errors.push((files[i].path.to_path_buf(), e.clone())),
             Err(_) => {}
         }
     }
+    keyed.sort_unstable();
 
-    // 4. Full hash for partial collisions. Small files were read whole for the partial hash and are
-    // not read again.
-    let mut need_full: Vec<usize> = by_partial.values().filter(|v| v.len() > 1).flat_map(|v| v.iter().copied()).collect();
-    if disk_order {
-        let pos: HashMap<usize, usize> = flat.iter().enumerate().map(|(p, &i)| (i, p)).collect();
-        need_full.sort_by_key(|i| pos.get(i).copied().unwrap_or(usize::MAX));
-    }
-    let total_bytes: u64 = need_full.iter().map(|&i| files[i].size).sum();
+    // 4. Full hash for partial collisions, in `flat` order (on-disk order when asked for). Small
+    // files were read whole for the partial hash and are not read again.
+    let mut need_full: Vec<u32> = keyed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).filter(|c| c.len() > 1).flatten().map(|k| k.2).collect();
+    drop(keyed);
+    need_full.sort_unstable();
+    let total_bytes: u64 = need_full.iter().map(|&p| files[flat[p as usize]].size).sum();
     let done = AtomicU64::new(0);
     let fb = AtomicU64::new(0);
     let full: Vec<(usize, Result<[u8; 32], String>)> = need_full
         .par_iter()
-        .map(|&i| {
+        .map(|&p| {
+            let i = flat[p as usize];
             crate::engine::pause_point(cancel);
             if cancel.load(Ordering::Relaxed) {
                 return (i, Err("cancelled".into()));
             }
             let f = &files[i];
-            let r = if let Some(h) = read_whole.get(&i) {
-                Ok(*h)
+            let r = if let Ok((_, _, Some(h))) = &partial[p as usize] {
+                Ok(**h)
             } else if let Some(v) = cache.get(f, Kind::Full).filter(|v| v.len() == 32) {
                 hits.fetch_add(1, Ordering::Relaxed);
                 Ok(v.try_into().unwrap())
@@ -332,20 +334,22 @@ pub fn find_exact(
     stats.bytes_hashed = bytes.load(Ordering::Relaxed) + total_bytes;
     stats.cache_hits = hits.load(Ordering::Relaxed);
 
-    let mut by_full: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+    drop(partial);
+    let mut by_full: Vec<([u8; 32], usize)> = Vec::with_capacity(full.len());
     for (i, r) in full {
         match r {
-            Ok(h) => by_full.entry(h).or_default().push(i),
-            Err(e) if e != "cancelled" => errors.push((files[i].path.clone(), e)),
+            Ok(h) => by_full.push((h, i)),
+            Err(e) if e != "cancelled" => errors.push((files[i].path.to_path_buf(), e)),
             Err(_) => {}
         }
     }
+    by_full.sort_unstable();
     let mut groups: Vec<Vec<usize>> = by_full
-        .into_values()
+        .chunk_by(|a, b| a.0 == b.0)
         .filter(|v| v.len() > 1)
         .map(|reps| {
             // Expand representatives back to every path (hardlinked paths stay together in one group).
-            let mut all: Vec<usize> = reps.iter().flat_map(|r| members_of[r].clone()).collect();
+            let mut all: Vec<usize> = reps.iter().flat_map(|r| paths_of(r.1)).collect();
             all.sort();
             all
         })
@@ -359,9 +363,9 @@ mod tests {
     use super::*;
     use crate::model::FileEntry;
 
-    fn entry(path: &Path, ino: u64, nlink: u64) -> FileEntry {
+    fn entry(path: &Path, ino: u64, nlink: u32) -> FileEntry {
         FileEntry {
-            path: path.to_path_buf(),
+            path: path.into(),
             size: std::fs::metadata(path).unwrap().len(),
             dev: 7,
             ino,
@@ -373,7 +377,7 @@ mod tests {
             reference: false,
             root: 0,
             media: Default::default(),
-            remote_hashes: vec![],
+            remote_hashes: Box::default(),
         }
     }
 
