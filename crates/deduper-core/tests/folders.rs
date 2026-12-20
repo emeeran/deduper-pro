@@ -64,3 +64,30 @@ fn a_parent_holding_an_incomplete_folder_is_not_a_duplicate() {
     write(&t.path().join("one/sub/tiny"), b"unique");
     assert_eq!(duplicate_folders(t.path()), Vec::<Vec<PathBuf>>::new());
 }
+
+#[test]
+fn a_folder_that_lost_a_file_leaves_its_group() {
+    let t = tempfile::tempdir().unwrap();
+    for dir in ["a", "b", "c"] {
+        write(&t.path().join(dir).join("x.bin"), &blob(1, 20_000));
+        write(&t.path().join(dir).join("y.bin"), &blob(2, 30_000));
+    }
+    let opts = ScanOptions { roots: vec![Root { path: t.path().to_path_buf(), reference: false }], cache_path: None, ..Default::default() };
+    let mut r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
+    assert_eq!(r.folders.len(), 1);
+    assert_eq!(r.folders[0].dirs.len(), 3);
+    let in_dir = |r: &deduper_core::ScanResult, d: &str| r.files.iter().position(|f| f.path.parent().unwrap().ends_with(d)).unwrap();
+
+    // A file outside every reported folder changes nothing.
+    r.forget_changed_folders([usize::MAX]);
+    assert_eq!(r.folders[0].dirs.len(), 3);
+
+    let f = in_dir(&r, "c");
+    r.forget_changed_folders([f]);
+    assert_eq!(r.folders.len(), 1);
+    assert!(r.folders[0].dirs.iter().all(|d| !d.ends_with("c")));
+
+    let f = in_dir(&r, "b");
+    r.forget_changed_folders([f]);
+    assert!(r.folders.is_empty());
+}

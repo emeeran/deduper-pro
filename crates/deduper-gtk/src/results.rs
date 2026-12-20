@@ -5,7 +5,7 @@ use adw::prelude::*;
 use deduper_core::exec::{self, Journal};
 use deduper_core::plan::{build_plan, Action, Plan};
 use deduper_core::rules::{auto_select, set_keeper, Rule, Selection};
-use deduper_core::{fmt_size, Category, FileEntry, Group, MatchKind, ScanResult};
+use deduper_core::{fmt_size, Category, FileEntry, FolderGroup, Group, MatchKind, ScanResult};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -95,10 +95,10 @@ struct Ui {
     /// "list" or "grid".
     view_stack: gtk::Stack,
     cv: gtk::ColumnView,
-    /// Undo snapshot of the last action: (batch id, the results it applies to, their groups and
-    /// selection before the action). Only the groups are kept: the files list never changes, so
-    /// undoing does not need a second copy of the whole scan.
-    snapshot: RefCell<Option<(i64, Weak<ScanResult>, Vec<Group>, Selection)>>,
+    /// Undo snapshot of the last action: the batch id, the results it applies to, and their
+    /// groups, duplicate folders and selection before the action. The files list never changes,
+    /// so undoing does not need a second copy of the whole scan.
+    snapshot: RefCell<Option<Snapshot>>,
 }
 
 struct Preview {
@@ -393,7 +393,24 @@ impl Ui {
             sub.push_str(&format!(" · {} files could not be read", r.errors.len()));
         }
         self.hero_sub.set_text(&sub);
+        let folders = r.folders.len();
+        let bytes: u64 = r.folders.iter().map(|g| g.bytes * (g.dirs.len() as u64 - 1)).sum();
+        self.folder_banner.set_title(&format!(
+            "{} duplicate folder{} found: {} in whole copies of folders",
+            folders,
+            if folders == 1 { "" } else { "s" },
+            fmt_size(bytes)
+        ));
+        self.folder_banner.set_revealed(folders > 0);
     }
+}
+
+struct Snapshot {
+    batch: i64,
+    result: Weak<ScanResult>,
+    groups: Vec<Group>,
+    folders: Vec<FolderGroup>,
+    sel: Selection,
 }
 
 pub fn build(app: &Rc<App>) -> gtk::Widget {
@@ -1002,18 +1019,6 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             ui2.thumbs.clear();
             ui2.rebuild(&app2);
             clear_preview(&ui2);
-            {
-                let s = app2.state.borrow();
-                let fg =
-                    s.result.as_ref().map(|r| (r.folders.len(), r.folders.iter().map(|g| g.bytes * (g.dirs.len() as u64 - 1)).sum::<u64>())).unwrap_or((0, 0));
-                ui2.folder_banner.set_title(&format!(
-                    "{} duplicate folder{} found: {} in whole copies of folders",
-                    fg.0,
-                    if fg.0 == 1 { "" } else { "s" },
-                    fmt_size(fg.1)
-                ));
-                ui2.folder_banner.set_revealed(fg.0 > 0);
-            }
             // Notes (missing optional tools, cancelled scan) are shown once.
             let notes = app2.state.borrow().result.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
             for n in notes {
@@ -2614,6 +2619,7 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                     if let Some(arc) = s.result.as_mut() {
                         let r = Arc::make_mut(arc);
                         let old_groups = r.groups.clone();
+                        let old_folders = r.folders.clone();
                         let old_sel = s.sel.clone();
                         // Keep selection aligned with the surviving groups.
                         let mut keepers = Vec::new();
@@ -2636,7 +2642,9 @@ fn run_plan_inner(app: &Rc<App>, ui: &Rc<Ui>, plan: Plan, staged_delete: bool) {
                             s.sel.marked[f] = false;
                         }
                         s.sel.keeper = keepers;
-                        *ui.snapshot.borrow_mut() = Some((rep.batch_id, Arc::downgrade(arc), old_groups, old_sel));
+                        r.forget_changed_folders(done_files.iter().copied());
+                        *ui.snapshot.borrow_mut() =
+                            Some(Snapshot { batch: rep.batch_id, result: Arc::downgrade(arc), groups: old_groups, folders: old_folders, sel: old_sel });
                     }
                 }
                 ui.rebuild(&app);
@@ -2755,7 +2763,7 @@ fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
         match res {
             Ok(rep) => {
                 let snap = ui.snapshot.borrow_mut().take();
-                if let Some((id, weak, groups, sel)) = snap {
+                if let Some(Snapshot { batch: id, result: weak, groups, folders, sel }) = snap {
                     if id == batch && rep.skipped.is_empty() {
                         let mut st = app.state.borrow_mut();
                         let s = &mut *st;
@@ -2763,7 +2771,9 @@ fn undo_batch(app: &Rc<App>, ui: &Rc<Ui>, batch: i64) {
                         if let Some(arc) = s.result.as_mut() {
                             if weak.upgrade().is_some_and(|w| Arc::ptr_eq(&w, arc)) {
                                 drop(weak);
-                                Arc::make_mut(arc).groups = groups;
+                                let r = Arc::make_mut(arc);
+                                r.groups = groups;
+                                r.folders = folders;
                                 s.sel = sel;
                             }
                         }

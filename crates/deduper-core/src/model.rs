@@ -374,6 +374,31 @@ impl ScanResult {
             })
             .sum()
     }
+
+    /// After files were moved, deleted or linked: a folder holding any of them is no longer a
+    /// whole copy, so it leaves its folder group, and groups left with one folder are dropped.
+    pub fn forget_changed_folders(&mut self, changed: impl IntoIterator<Item = usize>) {
+        if self.folders.is_empty() {
+            return;
+        }
+        let dirs: std::collections::HashSet<&std::path::Path> = self.folders.iter().flat_map(|g| g.dirs.iter().map(|d| d.as_path())).collect();
+        let mut gone: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for f in changed {
+            let Some(e) = self.files.get(f) else { continue };
+            for a in e.path.ancestors().skip(1) {
+                if dirs.contains(a) {
+                    gone.insert(a.to_path_buf());
+                }
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for g in &mut self.folders {
+            g.dirs.retain(|d| !gone.contains(d));
+        }
+        self.folders.retain(|g| g.dirs.len() >= 2);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
