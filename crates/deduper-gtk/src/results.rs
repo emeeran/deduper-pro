@@ -2096,7 +2096,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
     let tv = adw::ToolbarView::new();
     let hb = adw::HeaderBar::new();
     tv.add_top_bar(&hb);
-    let body = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    let body = gtk::Grid::builder().column_spacing(14).build();
     body.set_margin_top(12);
     body.set_margin_bottom(18);
     body.set_margin_start(18);
@@ -2116,6 +2116,9 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
     let f: Rc<dyn Fn()> = {
         let (app, ui, body, dialog, render, stills) = (app.clone(), ui.clone(), body.clone(), dialog.clone(), render.clone(), stills.clone());
         Rc::new(move || {
+            // The focused widget (the Keep button just clicked) is about to go: let go of it
+            // first, or GTK looks it up after it is gone.
+            dialog.set_focus(None::<&gtk::Widget>);
             while let Some(c) = body.first_child() {
                 body.remove(&c);
             }
@@ -2131,7 +2134,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
             let dims: HashSet<(Option<u32>, Option<u32>)> = grp.members.iter().map(|&m| (r.files[m].media.width, r.files[m].media.height)).collect();
             let best_size = grp.members.iter().map(|&m| r.files[m].size).max().unwrap_or(0);
             let mut to_decode = Vec::new();
-            for &m in &grp.members {
+            for (col, &m) in grp.members.iter().enumerate() {
                 let file = &r.files[m];
                 let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
                 card.set_width_request(300);
@@ -2289,7 +2292,7 @@ fn open_compare(app: &Rc<App>, ui: &Rc<Ui>, g: usize) {
                 row.append(&keep_b);
                 inner.append(&row);
                 card.append(&inner);
-                body.append(&card);
+                body.attach(&card, col as i32, 0, 1, 1);
             }
             if !to_decode.is_empty() {
                 decode_stills(to_decode, stills.clone());
