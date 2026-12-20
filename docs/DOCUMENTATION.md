@@ -1,7 +1,7 @@
 # Deduper Pro — Technical Documentation
 
-**Version:** 0.2.9  
-**Last updated:** 2026-12-17  
+**Version:** 0.3.0  
+**Last updated:** 2026-12-20  
 **Applies to:** the `deduper` CLI, the `deduper-gtk` desktop app, and the `deduper-core` library.
 
 This document describes how Deduper is built and how it behaves. It is the reference for
@@ -838,7 +838,7 @@ Cache kinds:
 - The key includes `device`, `inode`, `size`, `mtime` and `ctime`. A changed file therefore gets a
   new key and a stale row can never be served.
 - Each row carries the version of its kind: `DOC_VERSION` (`4`) for documents, `PHOTO_VERSION`
-  (`6`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
+  (`8`) for photos, `ALGO_VERSION` (`3`) for everything else. Rows with another version are ignored and pruned. Bump the one that
   matches the fingerprint that changed meaning (`ALGO_VERSION` re-analyzes everything), as
   `CONTRIBUTING.md` requires.
 - `preload` loads every cached row for the scanned files in one pass.

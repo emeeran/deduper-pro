@@ -24,6 +24,16 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.3.0
+
+- **Keeps your computer responsive while scanning**: scans run at idle priority on half the cores, back off when memory runs short, and read without flooding the disk cache. Network shares get eight readers.
+- **Scans use 40% less memory**: a smaller per-file record, and each folder's path is stored once and shared by its files.
+- **Photos: cropped, padded and watermarked copies are found**: a copy with its edges cut off, a border added or a logo stamped on now matches its original. Photos are re-analysed once after upgrading.
+- **Videos are fingerprinted faster**: several frames are decoded per FFmpeg call, black videos and silent tracks no longer match each other.
+- **More accurate matching**: false matches and missed files found in an accuracy audit are fixed.
+- **A faster, steadier app**: file work runs off the window's thread, the results list keeps its rows when searching and filtering, and a clean-up no longer crashes the app. Duplicate folders linked to the same target are found, and the banner drops folders a clean-up changed.
+- **The scan-done notification brings the window back.**
+
 ## New in 0.2.9
 
 - **Much faster scans of network shares and spinning disks**: files are no longer opened just to tell their type; the extension decides, and only files that may be duplicates (or have no known extension) are read. An exact scan of 5,400 files on a NAS went from 5 minutes to under 10 seconds.
@@ -146,7 +156,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.2.9_amd64.deb
+sudo apt install ./deduper_0.3.0_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
