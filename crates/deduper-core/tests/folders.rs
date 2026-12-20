@@ -91,3 +91,16 @@ fn a_folder_that_lost_a_file_leaves_its_group() {
     r.forget_changed_folders([f]);
     assert!(r.folders.is_empty());
 }
+
+#[test]
+fn folders_holding_the_same_links_are_copies_and_different_links_are_not() {
+    let t = tempfile::tempdir().unwrap();
+    for dir in ["a", "b", "c"] {
+        write(&t.path().join(dir).join("x.bin"), &blob(1, 20_000));
+    }
+    // A copy keeps a link's text: a and b point at the same place, c somewhere else.
+    std::os::unix::fs::symlink("/elsewhere/one", t.path().join("a/link")).unwrap();
+    std::os::unix::fs::symlink("/elsewhere/one", t.path().join("b/link")).unwrap();
+    std::os::unix::fs::symlink("/elsewhere/two", t.path().join("c/link")).unwrap();
+    assert_eq!(duplicate_folders(t.path()), vec![vec![PathBuf::from("a"), PathBuf::from("b")]]);
+}

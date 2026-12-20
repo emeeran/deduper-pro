@@ -221,7 +221,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     progress(Progress { stage: Stage::Walking, done: 0, total: 0, bytes: 0, files_seen: 0 });
     let walker = Walker::new(opts, cancel);
     let placeholders = walker.placeholders_handle();
-    let (mut files, walk_errors, incomplete) = walker.run(&|n, b| progress(Progress { stage: Stage::Walking, done: n, total: 0, bytes: b, files_seen: n }));
+    let (mut files, walk_errors, outside) = walker.run(&|n, b| progress(Progress { stage: Stage::Walking, done: n, total: 0, bytes: b, files_seen: n }));
     result.errors.extend(walk_errors);
     let walker_placeholders = placeholders.load(Ordering::Relaxed);
     result.stats.files_seen = files.len() as u64;
@@ -519,7 +519,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     for (i, g) in groups.iter_mut().enumerate() {
         g.id = i;
     }
-    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots, &incomplete);
+    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots, &outside);
     result.files = files;
     result.groups = groups;
     result.stats.elapsed_ms = t0.elapsed().as_millis() as u64;
@@ -535,7 +535,7 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
 /// Signatures are order-free sums of hashed identities, so names and layout don't matter.
 /// Folders whose whole contents are duplicated elsewhere. `incomplete` lists folders with entries
 /// the scan left out: they, and the folders holding them, are never reported.
-pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: &[Root], incomplete: &[std::path::PathBuf]) -> Vec<FolderGroup> {
+pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: &[Root], outside: &crate::scan::Outside) -> Vec<FolderGroup> {
     use std::path::{Path, PathBuf};
     let mut id_of: HashMap<usize, usize> = HashMap::new();
     for (gi, g) in exact.iter().enumerate() {
@@ -579,7 +579,21 @@ pub fn find_duplicate_folders(files: &[FileEntry], exact: &[Vec<usize>], roots: 
             d = dir.parent();
         }
     }
-    for dir in incomplete {
+    // A link counts like a file whose content is its target (other seeds keep the two apart).
+    for (dir, target) in &outside.links {
+        let mut d = Some(dir.as_path());
+        while let Some(dir) = d {
+            let a = acc.entry(dir.to_path_buf()).or_default();
+            a.s1 = a.s1.wrapping_add(mix(*target, 3));
+            a.s2 = a.s2.wrapping_add(mix(*target, 4));
+            a.n += 1;
+            if root_paths.contains(&dir) {
+                break;
+            }
+            d = dir.parent();
+        }
+    }
+    for dir in &outside.incomplete {
         let mut d = Some(dir.as_path());
         while let Some(dir) = d {
             acc.entry(dir.to_path_buf()).or_default().unique = true;

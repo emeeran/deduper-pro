@@ -474,7 +474,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
         g.id = i;
     }
     result.stats.candidates_after_size = files.len() as u64;
-    result.folders = crate::engine::find_duplicate_folders(&files, &exact, &opts.roots, &[]);
+    result.folders = crate::engine::find_duplicate_folders(&files, &exact, &opts.roots, &Default::default());
     let mut used: Vec<&str> = files.iter().filter_map(|f| f.remote_hashes.first()).filter_map(|h| h.split(':').next()).collect();
     used.sort();
     used.dedup();

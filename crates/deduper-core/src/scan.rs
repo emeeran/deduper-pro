@@ -13,6 +13,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+/// Folder contents the scan does not list as files, for duplicate-folder matching.
+#[derive(Default)]
+pub struct Outside {
+    /// Folders with entries the scan left out: never a copy of another folder.
+    pub incomplete: Vec<PathBuf>,
+    /// Symbolic links that were not followed: (folder, hash of the link's target). Two folders
+    /// can still be copies when they hold links with the same targets.
+    pub links: Vec<(PathBuf, u64)>,
+}
+
 /// Paths that are never scanned, whatever the user picks.
 pub const SYSTEM_PATHS: &[&str] = &["/proc", "/sys", "/dev", "/run", "/boot", "/snap", "/lost+found"];
 
@@ -33,6 +43,8 @@ pub struct Walker<'a> {
     visited_dirs: Mutex<HashSet<(u64, u64)>>,
     /// Folders with entries the scan left out (see `walk_dir`).
     incomplete: Mutex<Vec<PathBuf>>,
+    /// Symbolic links not followed: (folder, hash of the link's target).
+    links: Mutex<Vec<(PathBuf, u64)>>,
     placeholders: std::sync::Arc<AtomicU64>,
     /// Read the head of files with an unknown extension (the scan filters or analyzes by type).
     sniff_unknown: bool,
@@ -66,6 +78,7 @@ impl<'a> Walker<'a> {
             errors: Mutex::new(Vec::new()),
             visited_dirs: Mutex::new(HashSet::new()),
             incomplete: Mutex::default(),
+            links: Mutex::default(),
             placeholders: Default::default(),
             sniff_unknown: !opts.categories.is_empty() || opts.modes.photos || opts.modes.music || opts.modes.videos || opts.modes.documents,
         }
@@ -76,8 +89,9 @@ impl<'a> Walker<'a> {
         self.placeholders.clone()
     }
 
-    /// The files found, the errors met, and the folders with entries the scan left out.
-    pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>, Vec<PathBuf>) {
+    /// The files found, the errors met, and what duplicate-folder matching needs to know about
+    /// the entries that are not files.
+    pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>, Outside) {
         // Nested roots: a file reachable from two roots is listed once, under the deepest root.
         let mut roots: Vec<(usize, PathBuf)> = self.opts.roots.iter().enumerate().filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p))).collect();
         // The same folder given twice (e.g. once as normal, once as protected) is scanned once,
@@ -101,7 +115,8 @@ impl<'a> Walker<'a> {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // A path can only be listed once even if roots overlap through symlinks.
         files.dedup_by(|a, b| a.path == b.path);
-        (files, self.errors.into_inner().unwrap(), self.incomplete.into_inner().unwrap())
+        let outside = Outside { incomplete: self.incomplete.into_inner().unwrap(), links: self.links.into_inner().unwrap() };
+        (files, self.errors.into_inner().unwrap(), outside)
     }
 
     fn excluded(&self, path: &Path) -> bool {
@@ -122,7 +137,8 @@ impl<'a> Walker<'a> {
         };
         let mut subdirs = Vec::new();
         // Whether every entry was taken: a folder with anything left out (too small, hidden,
-        // excluded, unreadable, a link) cannot be called a copy of another folder.
+        // excluded, unreadable) cannot be called a copy of another folder. A link is never acted
+        // on, so it is compared by its target instead.
         let mut complete = true;
         for ent in rd {
             let kept = 'entry: {
@@ -143,7 +159,11 @@ impl<'a> Walker<'a> {
                 let Ok(ft) = ent.file_type() else { break 'entry false };
                 let md = if ft.is_symlink() {
                     if !self.opts.follow_symlinks {
-                        break 'entry false; // never follow, never treat a link as a duplicate of its target
+                        // Never follow, never treat a link as a duplicate of its target.
+                        let Ok(target) = fs::read_link(&path) else { break 'entry false };
+                        let h = xxhash_rust::xxh3::xxh3_64(target.as_os_str().as_encoded_bytes());
+                        self.links.lock().unwrap().push((dir.to_path_buf(), h));
+                        break 'entry true;
                     }
                     match fs::metadata(&path) {
                         Ok(m) => m,
