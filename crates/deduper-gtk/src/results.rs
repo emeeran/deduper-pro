@@ -167,12 +167,13 @@ fn start_photo_decoder(media: gtk::Box, gen: Rc<Cell<u64>>) -> async_channel::Se
 }
 
 fn row_of(item: &glib::Object) -> Option<Row> {
-    item.downcast_ref::<glib::BoxedAnyObject>().map(|b| b.borrow::<Cell<Row>>().get())
+    item.downcast_ref::<glib::BoxedAnyObject>().and_then(|b| b.borrow::<Cell<Option<Row>>>().get())
 }
 
-/// A list item holding `row`; what it holds changes as the list is updated.
+/// A list item holding `row`; what it holds changes as the list is updated, and it holds none
+/// once it leaves the list (GTK may still draw it until it lets go of its widget).
 fn row_obj(row: Row) -> glib::BoxedAnyObject {
-    glib::BoxedAnyObject::new(Cell::new(row))
+    glib::BoxedAnyObject::new(Cell::new(Some(row)))
 }
 
 fn category_icon(c: Category) -> &'static str {
@@ -262,7 +263,11 @@ impl Ui {
         let mut items = self.items.borrow_mut();
         let (old, keep) = (items.len(), items.len().min(rows.len()));
         for (obj, &row) in items.iter().zip(&rows) {
-            obj.borrow::<Cell<Row>>().set(row);
+            obj.borrow::<Cell<Option<Row>>>().set(Some(row));
+        }
+        // Rows that leave the list may name groups that are gone: they show nothing from now on.
+        for obj in &items[keep..] {
+            obj.borrow::<Cell<Option<Row>>>().set(None);
         }
         let added: Vec<glib::BoxedAnyObject> = rows[keep..].iter().map(|&r| row_obj(r)).collect();
         items.truncate(keep);
@@ -320,7 +325,9 @@ impl Ui {
         }
         let new_n = new_rows.len() as u32;
         let objs: Vec<glib::BoxedAnyObject> = new_rows.iter().map(|&r| row_obj(r)).collect();
-        self.items.borrow_mut().splice(start as usize..(start + n) as usize, objs.iter().cloned());
+        for gone in self.items.borrow_mut().splice(start as usize..(start + n) as usize, objs.iter().cloned()) {
+            gone.borrow::<Cell<Option<Row>>>().set(None);
+        }
         self.rows.borrow_mut().splice(start as usize..(start + n) as usize, new_rows);
         {
             let mut ranges = self.ranges.borrow_mut();
