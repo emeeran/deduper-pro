@@ -13,7 +13,7 @@ pub const DOC_VERSION: i64 = 4;
 /// Bump when only photo fingerprints change (5: prints of the mirrored and rotated photo, and
 /// 256-bit detail hashes; 6: JPEGs decoded at reduced scale before shrinking).
 /// Media rows of photos are recomputed with them.
-pub const PHOTO_VERSION: i64 = 7;
+pub const PHOTO_VERSION: i64 = 8;
 
 /// Bump when only video fingerprints change (4: frames that failed to decode or show nothing,
 /// such as black screens, are marked instead of hashed or left out).

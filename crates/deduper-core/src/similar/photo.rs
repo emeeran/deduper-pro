@@ -138,7 +138,11 @@ impl PhotoPrint {
 /// The part of `g` inside a flat border (a frame, a mat, padding added around a photo):
 /// (left, top, width, height). A side gives up its lines of one even shade only when the picture
 /// starts sharply after them, so a dark or plain edge of the photo itself (a night sky, a wall)
-/// is kept; at most a quarter of each side goes. A photo with no such border keeps all of it.
+/// is kept; at most a quarter of each side goes. Padding added all round is as wide at the top
+/// as at the bottom, and at the left as at the right: when all four sides start with lines of one
+/// shade and one of them ends sharply, top and bottom lose the narrower one's width, and so do
+/// left and right (a side that goes on further is the photo's own flat edge, one that fades in is
+/// still padding). A photo with no such border keeps all of it.
 fn inside_border(g: &image::GrayImage) -> (u32, u32, u32, u32) {
     let (w, h) = g.dimensions();
     if w < 32 || h < 32 {
@@ -146,27 +150,35 @@ fn inside_border(g: &image::GrayImage) -> (u32, u32, u32, u32) {
     }
     let px = |x: u32, y: u32| g.get_pixel(x, y).0[0] as i32;
     // How many of `max` lines, from the outside in, are within a few shades of the outermost one
-    // (JPEG noise allowed for), when a sharp change follows: in one of the next three lines, at
-    // least a tenth of the pixels far from that shade. Otherwise 0.
-    let side = |line: &dyn Fn(u32, u32) -> i32, len: u32, max: u32| -> u32 {
+    // (JPEG noise allowed for); whether a sharp change follows (in one of the next three lines, at
+    // least a tenth of the pixels far from that shade); and the shade.
+    let side = |line: &dyn Fn(u32, u32) -> i32, len: u32, max: u32| -> (u32, bool, i32) {
         let shade = (0..len).map(|i| line(0, i)).sum::<i32>() / len as i32;
         let mut n = 0;
         while n < max && (0..len).all(|i| (line(n, i) - shade).abs() <= 10) {
             n += 1;
         }
-        let sharp = (n..(n + 3).min(max + 3)).any(|k| (0..len).filter(|&i| (line(k, i) - shade).abs() > 40).count() * 10 >= len as usize);
-        if n >= 2 && n < max && sharp {
-            n
-        } else {
-            0
-        }
+        let sharp = n < max && (n..(n + 3).min(max + 3)).any(|k| (0..len).filter(|&i| (line(k, i) - shade).abs() > 40).count() * 10 >= len as usize);
+        (n, sharp, shade)
     };
     let top = side(&|k, i| px(i, k), w, h / 4);
     let bottom = side(&|k, i| px(i, h - 1 - k), w, h / 4);
-    let inner_h = h - top - bottom;
-    let left = side(&|k, i| px(k, top + i), inner_h, w / 4);
-    let right = side(&|k, i| px(w - 1 - k, top + i), inner_h, w / 4);
-    (left, top, w - left - right, inner_h)
+    // Left and right between the flat lines at the top and bottom.
+    let rows = h - top.0 - bottom.0;
+    let left = side(&|k, i| px(k, top.0 + i), rows, w / 4);
+    let right = side(&|k, i| px(w - 1 - k, top.0 + i), rows, w / 4);
+    let sides = [top, bottom, left, right];
+    let shades = sides.map(|(_, _, s)| s);
+    let all_round = sides.iter().all(|&(n, _, _)| n >= 2)
+        && sides.iter().any(|&(_, sharp, _)| sharp)
+        && shades.iter().max().unwrap_or(&0) - shades.iter().min().unwrap_or(&0) <= 10;
+    let [t, b, l, r] = if all_round {
+        let (v, hz) = (top.0.min(bottom.0), left.0.min(right.0));
+        [v, v, hz, hz]
+    } else {
+        sides.map(|(n, sharp, _)| if n >= 2 && sharp { n } else { 0 })
+    };
+    (l, t, w - l - r, h - t - b)
 }
 
 /// The middle `share` of each side of `g`.
@@ -675,6 +687,19 @@ mod turn_tests {
             image::Luma([if !(10..190).contains(&x) || !(8..92).contains(&y) { 250 } else { ((x * 7 + y * 13) % 200) as u8 }])
         });
         assert_eq!(inside_border(&g), (10, 8, 180, 84));
+        // Padding all round, inside which the photo's left edge fades in from near white: the left
+        // side alone shows no sharp start and runs on into the photo, yet loses just the padding,
+        // as wide as on the right.
+        let faded = image::GrayImage::from_fn(200, 100, |x, y| {
+            image::Luma([if !(10..190).contains(&x) || !(10..90).contains(&y) {
+                250
+            } else if x < 30 {
+                248 - (x - 10) as u8 * 3
+            } else {
+                ((x * 7 + y * 13) % 200) as u8
+            }])
+        });
+        assert_eq!(inside_border(&faded), (10, 10, 180, 80));
         // A dark sky fading into the picture is part of the photo.
         let sky = image::GrayImage::from_fn(200, 100, |x, y| image::Luma([if y < 30 { 5 + (y / 3) as u8 } else { ((x * 7 + y * 13) % 200) as u8 }]));
         assert_eq!(inside_border(&sky), (0, 0, 200, 100));
