@@ -72,20 +72,68 @@ fn probe(path: &Path) -> Option<(f32, u32, u32, u32)> {
     (d > 0.0).then_some((d, w, h, br))
 }
 
+/// Extra memory allowed for decoding several frames in one FFmpeg call: every position past the
+/// first opens a decoder of its own, 7 to 35 bytes per pixel as measured (HEVC the most).
+const BATCH_BUDGET: u64 = 48_000_000;
+const BYTES_PER_PIXEL: u64 = 36;
+
+/// Positions decoded per FFmpeg call for a `w` x `h` video: all of them for small videos, one at
+/// a time from about 1080p up (unknown sizes too), so a video never takes much more memory than
+/// one call does.
+fn per_call(w: u32, h: u32) -> usize {
+    let px = w as u64 * h as u64;
+    if px == 0 {
+        return 1;
+    }
+    (1 + BATCH_BUDGET / (px * BYTES_PER_PIXEL)).min(FRAMES as u64) as usize
+}
+
+/// One 32x32 grey frame per time in `times`, in order (1024 bytes each), from one FFmpeg call;
+/// `None` when the call did not give exactly one frame per time.
+fn grab(ffmpeg: &Path, path: &Path, times: &[f32]) -> Result<Option<Vec<u8>>, String> {
+    const SCALE: &str = "scale=32:32:flags=area,format=gray";
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-v", "error", "-nostdin"]);
+    for t in times {
+        cmd.args(["-threads", "1", "-ss", &format!("{:.3}", t), "-i"]).arg(path);
+    }
+    if times.len() == 1 {
+        cmd.args(["-frames:v", "1", "-vf", SCALE]);
+    } else {
+        // The first frame at each position, joined in order. Passthrough keeps FFmpeg from
+        // adding or dropping frames to hold a frame rate.
+        let mut graph = String::new();
+        for i in 0..times.len() {
+            graph.push_str(&format!("[{i}:v:0]trim=end_frame=1,{SCALE},setsar=1[v{i}];"));
+        }
+        for i in 0..times.len() {
+            graph.push_str(&format!("[v{i}]"));
+        }
+        graph.push_str(&format!("concat=n={}:v=1:a=0[out]", times.len()));
+        cmd.args(["-filter_complex_threads", "1", "-filter_complex", &graph, "-map", "[out]", "-fps_mode", "passthrough"]);
+    }
+    let out = cmd.args(["-f", "rawvideo", "-"]).output().map_err(|e| e.to_string())?;
+    Ok((out.stdout.len() == 1024 * times.len()).then_some(out.stdout))
+}
+
 pub fn fingerprint(path: &Path) -> Result<(VideoPrint, MediaInfo), String> {
     let ffmpeg = tools::ffmpeg().ok_or("ffmpeg not installed")?;
     let (duration, w, h, br) = probe(path).ok_or("could not read video duration")?;
+    let times: Vec<f32> = (0..FRAMES).map(|i| duration * (0.05 + 0.1 * i as f32)).collect();
+    let calls = FRAMES.div_ceil(per_call(w, h));
     let mut frames = Vec::with_capacity(FRAMES);
-    for i in 0..FRAMES {
-        let t = duration * (0.05 + 0.1 * i as f32);
-        let out = Command::new(ffmpeg)
-            .args(["-v", "error", "-nostdin", "-threads", "1", "-ss", &format!("{:.3}", t), "-i"])
-            .arg(path)
-            .args(["-frames:v", "1", "-vf", "scale=32:32:flags=area,format=gray", "-f", "rawvideo", "-"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        // A frame that did not decode keeps its slot, so frame i is compared with frame i.
-        frames.push(if out.stdout.len() == 1024 { frame_hash(&out.stdout) } else { NO_FRAME });
+    for chunk in times.chunks(FRAMES.div_ceil(calls)) {
+        if chunk.len() > 1 {
+            if let Some(px) = grab(ffmpeg, path, chunk)? {
+                frames.extend(px.chunks(1024).map(frame_hash));
+                continue;
+            }
+        }
+        // One at a time: a frame that did not decode keeps its slot, so frame i is compared
+        // with frame i.
+        for &t in chunk {
+            frames.push(grab(ffmpeg, path, &[t])?.map_or(NO_FRAME, |px| frame_hash(&px)));
+        }
     }
     if frames.iter().filter(|&&f| f != NO_FRAME).count() < MIN_FRAMES {
         return Err("too few frames could be decoded, or the video is mostly blank".into());
@@ -155,6 +203,19 @@ mod tests {
         let mut missing = frames.clone();
         missing[2] = NO_FRAME;
         assert_eq!(similarity(&print(60.0, &frames), &print(60.0, &missing), &th), Some(100));
+    }
+
+    #[test]
+    fn small_videos_take_more_positions_per_call_and_large_ones_one() {
+        assert_eq!(per_call(320, 240), FRAMES);
+        assert_eq!(per_call(640, 360), 6);
+        assert_eq!(per_call(960, 540), 3);
+        assert_eq!(per_call(1280, 720), 2);
+        assert_eq!(per_call(1920, 1080), 1);
+        assert_eq!(per_call(3840, 2160), 1);
+        assert_eq!(per_call(0, 0), 1);
+        // Calls are balanced: 6 per call at 360p means two calls of five.
+        assert_eq!(FRAMES.div_ceil(FRAMES.div_ceil(per_call(640, 360))), 5);
     }
 
     #[test]
