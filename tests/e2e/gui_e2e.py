@@ -23,8 +23,25 @@ def log(msg):
 def shot(name):
     STEP[0] += 1
     path = os.path.join(SHOTS, f"{STEP[0]:02d}-{name}.png")
-    subprocess.run(["import", "-window", "root", "-crop", "1280x800+0+0", path], check=False)
+    # Screenshots need ImageMagick's `import`; without it the test runs without them.
+    if shutil.which("import"):
+        subprocess.run(["import", "-window", "root", "-crop", "1280x800+0+0", path], check=False)
     return path
+
+def fkey(name):
+    """Press and release a function key. xdotool 3.2016 sends function keys with Alt held when the
+    keymap gives them a Ctrl+Alt level (switching consoles), so send the bare key code through
+    XTest instead."""
+    import ctypes
+    x11, xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XStringToKeysym.restype = ctypes.c_ulong
+    dpy = ctypes.c_void_p(x11.XOpenDisplay(None))
+    code = x11.XKeysymToKeycode(dpy, ctypes.c_ulong(x11.XStringToKeysym(name.encode())))
+    for down in (1, 0):
+        xtst.XTestFakeKeyEvent(dpy, code, down, 0)
+    x11.XFlush(dpy)
+    x11.XCloseDisplay(dpy)
 
 def snapshot(root):
     out = {}
@@ -58,6 +75,13 @@ def walk(n, depth=0):
     for c in kids:
         yield from walk(c, depth + 1)
 
+# Newer AT-SPI names some roles differently; the test uses the older names.
+ROLE_ALIASES = {"button": "push button", "switch": "check box"}
+
+def role_of(n):
+    r = n.getRoleName()
+    return ROLE_ALIASES.get(r, r)
+
 def showing(n):
     try:
         st = n.getState()
@@ -69,7 +93,7 @@ def find_all(role=None, name=None, regex=None, visible=True):
     out = []
     for n in walk(app_root()):
         try:
-            if role and n.getRoleName() != role:
+            if role and role_of(n) != role:
                 continue
             nm = n.name or ""
             if name is not None and nm != name:
@@ -113,7 +137,7 @@ def window(title, timeout=15):
     while time.time() < end:
         for n in walk(app_root()):
             try:
-                if n.name == title and n.getRoleName() not in ("label", "heading") and n.childCount:
+                if n.name == title and role_of(n) not in ("label", "heading") and n.childCount:
                     return n
             except Exception:
                 continue
@@ -137,7 +161,7 @@ def dump_tree(root, fname):
             if n is None or d > 40:
                 return
             try:
-                fh.write(f"{'  ' * d}{n.getRoleName()} {label_text(n)!r} showing={showing(n)}\n")
+                fh.write(f"{'  ' * d}{role_of(n)} {label_text(n)!r} showing={showing(n)}\n")
                 for c in n:
                     rec(c, d + 1)
             except Exception as e:
@@ -150,7 +174,7 @@ def find_in(root, role, name, timeout=15):
     while time.time() < end:
         for n in walk(root):
             try:
-                if n.getRoleName() == role and label_text(n) == name and showing(n):
+                if role_of(n) == role and label_text(n) == name and showing(n):
                     return n
             except Exception:
                 continue
@@ -162,11 +186,11 @@ def click(node):
     """Activate a widget the way assistive technology does: a button's click action, a checkbox's
     toggle, or selecting the list row that contains a label. (GTK 4 reports widget positions
     relative to their parent, so pointer coordinates from AT-SPI are not reliable.)"""
-    if node.getRoleName() == "check box" and not _actions(node)[1]:
+    if role_of(node) == "check box" and not _actions(node)[1]:
         # GTK 4's CheckButton exposes no AT-SPI action. Do what a keyboard user does in the
         # results list: highlight the file's row, then press Space.
         row = node
-        while row is not None and row.getRoleName() != "table row":
+        while row is not None and role_of(row) != "table row":
             row = row.parent
         row.parent.querySelection().selectChild(row.getIndexInParent())
         time.sleep(0.5)
@@ -183,7 +207,7 @@ def click(node):
                 a.doAction(names.index(want))
                 time.sleep(0.7)
                 return
-        role = n.getRoleName()
+        role = role_of(n)
         if role in ("list item", "table row", "tree item", "menu item"):
             parent = n.parent
             try:
@@ -194,7 +218,7 @@ def click(node):
             except Exception:
                 pass
         n = n.parent
-    raise AssertionError(f"don't know how to activate {node.getRoleName()} {node.name!r}")
+    raise AssertionError(f"don't know how to activate {role_of(node)} {node.name!r}")
 
 def sensitive(node):
     return node.getState().contains(pyatspi.STATE_SENSITIVE)
@@ -244,7 +268,11 @@ def main():
         check(f"summary counts 12 duplicates in 6 groups ({sub})", sub.startswith("12 duplicate files in 6 groups"))
         check("5 similar groups flagged for review", "5 similar groups need your review" in sub)
         check("protected copy is badged", find_all("label", "PROTECTED"))
-        check("default auto-select marks only the 2 identical copies", find_all("label", "2 files selected · 417.3 KB"))
+        picked = text_of(r"selected")
+        # Two of the three copies of IMG_0002.jpg (the third is protected). Its size depends on the
+        # FFmpeg that made the fixtures.
+        want = f"2 files selected · {2 * os.path.getsize(f'{LIB}/Photos/IMG_0002.jpg') / 1000:.1f} KB"
+        check(f"default auto-select marks only the 2 identical copies ({picked})", picked == want)
 
         log("step 3: selection controls")
         click(wait_for("push button", "Select None"))
@@ -584,11 +612,11 @@ def main():
         shot("saved-opened")
 
         log("step 16: User Manual, CSV export and import")
-        subprocess.run(["xdotool", "key", "F10"], check=True)
+        fkey("F10")
         time.sleep(0.8)
         # GTK 4.14 menu items have no accessible names, so walk the menu with the keyboard:
         # the fifth item is User Manual, right after Welcome Tour.
-        items = [n for a in pyatspi.Registry.getDesktop(0) for n in walk(a) if n.getRoleName() == "menu item"]
+        items = [n for a in pyatspi.Registry.getDesktop(0) for n in walk(a) if role_of(n) == "menu item"]
         check(f"the main menu has 7 items ({len(items)})", len(items) == 7)
         for _ in range(4):  # the first item is highlighted when the menu opens
             subprocess.run(["xdotool", "key", "Down"], check=True)
@@ -599,7 +627,7 @@ def main():
         subprocess.run(["xdotool", "key", "Escape"], check=True)
         gone("label", "Saving, exporting and importing", timeout=10)
         time.sleep(1.5)
-        subprocess.run(["xdotool", "key", "F1"], check=True)
+        fkey("F1")
         check("F1 opens the User Manual", wait_for("label", "Getting started", timeout=10) and find_all("label", "Saving, exporting and importing"))
         shot("manual")
         time.sleep(0.5)

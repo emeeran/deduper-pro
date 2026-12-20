@@ -2,7 +2,7 @@
 # Builds a fresh fixture library and runs the GUI end-to-end scenario under Xvfb.
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-WORK=$(mktemp -d /tmp/deduper-gui-e2e-XXXX)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/deduper-gui-e2e-XXXX")
 "$REPO/scripts/make-fixtures.sh" "$WORK/lib" >/dev/null
 mkdir -p "$WORK/home"
 export DEDUPER_GTK=${DEDUPER_GTK:-$REPO/target/release/deduper-gtk}
