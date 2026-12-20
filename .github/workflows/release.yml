@@ -10,7 +10,7 @@ jobs:
   packages:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libsqlite3-dev pkg-config dpkg-dev rpm
@@ -20,7 +20,7 @@ jobs:
         env:
           DEB_MAINTAINER: ${{ vars.DEB_MAINTAINER }}
       - run: ./scripts/build-rpm.sh
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: |
             target/deb/*.deb

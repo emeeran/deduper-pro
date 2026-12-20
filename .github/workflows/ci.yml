@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: System libraries and helper tools
         run: |
           sudo apt-get update
@@ -31,7 +31,7 @@ jobs:
           E2E_SHOTS: ${{ runner.temp }}/gui-shots
       - name: Keep the app end-to-end screenshots and log
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: gui-e2e-shots
           path: ${{ runner.temp }}/gui-shots
@@ -40,5 +40,5 @@ jobs:
   deny:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
