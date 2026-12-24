@@ -24,6 +24,12 @@ Built from the [Deduper PRD](https://claude.ai/artifact/2aFfZVsJArpMehZLobTdKa).
 
 Exact copies inside a similar group are labelled "identical copy".
 
+## New in 0.4.0
+
+- **Clean-ups never overwrite another file**: a move or a trashed file is refused if its new name was taken at the last moment, and the temporary files of a clean-up always get an unused name.
+- **Duplicate folders are found when you scan `.` or a linked folder**: before, a relative path or a link to the folder hid them.
+- **`deduper --version` and `deduper scan --help` report success** (exit code 0) to scripts.
+
 ## New in 0.3.0
 
 - **Keeps your computer responsive while scanning**: scans run at idle priority on half the cores, back off when memory runs short, and read without flooding the disk cache. Network shares get eight readers.
@@ -156,7 +162,7 @@ No daemon, no network access, no telemetry. Fingerprints are cached in `~/.cache
 ### Debian/Ubuntu (.deb)
 
 ```sh
-sudo apt install ./deduper_0.3.0_amd64.deb
+sudo apt install ./deduper_0.4.0_amd64.deb
 ```
 
 Use `apt install`, not `dpkg -i`: apt also installs everything Deduper needs, including `libchromaprint-tools` (music matching), `ffmpeg` (video matching and previews), `poppler-utils` (PDF text), `libheif-examples` (HEIC/AVIF) and `libnotify-bin` (weekly-check notifications). The package also installs the weekly-check timer (off until you turn it on), file manager actions, shell completions and `man deduper`. The package targets Ubuntu 24.04+ and Debian 13+ (GTK 4.14, libadwaita 1.5). Build it yourself with `make deb`, which writes `target/deb/deduper_<version>_amd64.deb`; set `DEB_MAINTAINER="Name <email>"` for a published build.
