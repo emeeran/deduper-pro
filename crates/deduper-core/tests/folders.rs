@@ -18,7 +18,7 @@ fn blob(seed: u8, len: usize) -> Vec<u8> {
 fn duplicate_folders(root: &Path) -> Vec<Vec<PathBuf>> {
     let opts = ScanOptions { roots: vec![Root { path: root.to_path_buf(), reference: false }], cache_path: None, ..Default::default() };
     let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
-    let base = std::fs::canonicalize(root).unwrap();
+    let base = deduper_core::sys::canonical(root).unwrap();
     let mut out: Vec<Vec<PathBuf>> = r
         .folders
         .iter()

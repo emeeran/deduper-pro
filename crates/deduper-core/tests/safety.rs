@@ -2,10 +2,15 @@
 use deduper_core::exec::{execute, undo, Journal};
 use deduper_core::plan::{build_plan, Action};
 use deduper_core::rules::{auto_select, default_rules, has_copy_marker, Selection};
-use deduper_core::{engine, MatchKind, Modes, Root, ScanOptions, ScanResult};
+use deduper_core::{engine, tidy, MatchKind, Modes, Root, ScanOptions, ScanResult};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+
+/// Under target/: macOS keeps its temporary folder in /private, which Deduper never changes.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
 
 fn write(p: &Path, data: &[u8]) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -28,7 +33,7 @@ fn root(p: &Path, reference: bool) -> Root {
 #[test]
 #[cfg(unix)]
 fn finds_exact_duplicates_and_skips_links() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("a/one.bin"), &blob(1, 50_000));
     write(&d.join("b/one copy.bin"), &blob(1, 50_000));
@@ -55,7 +60,7 @@ fn finds_exact_duplicates_and_skips_links() {
 
 #[test]
 fn plan_never_removes_last_copy_or_protected_files() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("lib/photo.jpg"), &blob(9, 20_000));
     write(&d.join("dl/photo.jpg"), &blob(9, 20_000));
@@ -86,7 +91,7 @@ fn plan_never_removes_last_copy_or_protected_files() {
 
 #[test]
 fn move_then_undo_round_trips() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("x/a.txt"), &blob(4, 9_000));
     write(&d.join("y/a (1).txt"), &blob(4, 9_000));
@@ -112,7 +117,7 @@ fn move_then_undo_round_trips() {
 /// touched, and `reached` says where the run stopped so the app keeps those files in its results.
 #[test]
 fn cancelled_move_reports_where_it_stopped() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     for i in 0..6u8 {
         write(&d.join(format!("x/f{i}.bin")), &blob(10 + i, 5_000));
@@ -144,7 +149,7 @@ fn cancelled_move_reports_where_it_stopped() {
 
 #[test]
 fn files_changed_after_scan_are_skipped() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("p/a.bin"), &blob(5, 8_000));
     write(&d.join("q/b.bin"), &blob(5, 8_000));
@@ -164,7 +169,7 @@ fn files_changed_after_scan_are_skipped() {
 #[test]
 fn similar_groups_cannot_be_permanently_deleted() {
     use deduper_core::{Category, Group};
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("a.jpg"), &blob(6, 5_000));
     write(&d.join("b.jpg"), &blob(7, 4_000));
@@ -189,9 +194,17 @@ fn similar_groups_cannot_be_permanently_deleted() {
 
 #[test]
 fn trash_and_undo() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     std::env::set_var("XDG_DATA_HOME", d.join("data"));
+    // What the trash holds; on Windows that is the machine's own Recycle Bin, so not counted.
+    let in_trash = |want: usize| {
+        let dir = d.join(if cfg!(target_os = "macos") { ".Trash" } else { "data/Trash/info" });
+        assert!(cfg!(windows) || fs::read_dir(dir).unwrap().count() == want, "expected {} files in the trash", want);
+    };
+    if cfg!(target_os = "macos") {
+        std::env::set_var("HOME", d);
+    }
     write(&d.join("m/a.bin"), &blob(8, 7_000));
     write(&d.join("n/a.bin"), &blob(8, 7_000));
     let r = scan(vec![root(&d.join("m"), false), root(&d.join("n"), false)]);
@@ -200,11 +213,23 @@ fn trash_and_undo() {
     let mut j = Journal::open(&d.join("journal.db")).unwrap();
     let rep = execute(&plan, &mut j, &AtomicBool::new(false), &|_, _| {}).unwrap();
     assert_eq!(rep.done, 1);
-    let info = fs::read_dir(d.join("data/Trash/info")).unwrap().count();
-    assert_eq!(info, 1);
+    assert!(!plan.ops[0].src.exists());
+    in_trash(1);
     let u = undo(&mut j, rep.batch_id).unwrap();
     assert_eq!(u.restored, 1);
-    assert_eq!(fs::read_dir(d.join("data/Trash/info")).unwrap().count(), 0);
+    assert!(plan.ops[0].src.exists());
+    in_trash(0);
+
+    // Tidy trashes one item at a time.
+    fs::create_dir_all(d.join("t/empty")).unwrap();
+    let items = tidy::find(&ScanOptions { roots: vec![root(&d.join("t"), false)], ..Default::default() });
+    assert_eq!(items.len(), 1);
+    let rep = tidy::trash(&items, &mut j).unwrap();
+    assert_eq!(rep.done, 1, "{:?}", rep.failed);
+    assert!(!d.join("t/empty").exists());
+    assert_eq!(undo(&mut j, rep.batch_id).unwrap().restored, 1);
+    assert!(d.join("t/empty").exists());
+    in_trash(0);
 }
 
 #[test]
@@ -262,7 +287,7 @@ fn randomized_plans_keep_every_content_and_undo_round_trips() {
     let mut executed = 0;
     for seed in 1..=80u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let t = tempfile::tempdir().unwrap();
+        let t = tempdir();
         let lib = t.path().join("lib");
         let prot = t.path().join("protected");
         let n_contents = 2 + rng.below(6) as u8;

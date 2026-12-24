@@ -275,6 +275,15 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    #[cfg(windows)]
+    fn windows_system_folders_are_not_scanned() {
+        assert!(is_system_path(Path::new(r"C:\$Recycle.Bin\S-1-5-21")));
+        assert!(is_system_path(Path::new(r"C:\Windows\WinSxS\a.dll")));
+        assert!(!is_system_path(Path::new(r"C:\Users\me\a.txt")));
+    }
+
+    #[test]
+    #[cfg(not(windows))]
     fn removable_drives_under_run_media_are_scanned() {
         assert!(!is_system_path(Path::new("/run/media/me/USB/photo.jpg")));
         assert!(!is_system_path(Path::new("/media/me/USB/photo.jpg")));

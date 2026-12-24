@@ -44,7 +44,7 @@ jobs:
       - run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release -p deduper-core
+      - run: cargo test --release -p deduper-core --no-fail-fast
       - run: cargo build --release
         env:
           LIBRARY_PATH: /opt/homebrew/lib
@@ -87,7 +87,7 @@ jobs:
             mingw-w64-ucrt-x86_64-librsvg
             mingw-w64-ucrt-x86_64-nsis
             mingw-w64-ucrt-x86_64-python
-      - run: cargo test --release -p deduper-core
+      - run: cargo test --release -p deduper-core --no-fail-fast
       - run: cargo build --release
       - run: ./scripts/build-windows.sh
       - name: Start the bundled app and command line tool
