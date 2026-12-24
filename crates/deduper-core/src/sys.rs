@@ -193,6 +193,32 @@ pub fn clone_into(_from: &Path, _to: &Path) -> std::io::Result<File> {
 /// Text for a failed clone: names the file systems that support them on this system.
 pub const CLONE_FILE_SYSTEMS: &str = if cfg!(target_os = "macos") { "APFS" } else { "btrfs, XFS or bcachefs" };
 
+/// Rename without ever replacing something at `to`, even if another program puts it there at the
+/// last moment. Where the system or file system cannot promise that, `to` is checked just before.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
+        // SAFETY: two valid C strings, alive for the call.
+        #[cfg(target_os = "linux")]
+        let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(target_os = "macos")]
+        let r = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) {
+            return Err(e);
+        }
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
+    }
+    std::fs::rename(from, to)
+}
+
 /// File facts that only Unix keeps in its metadata, with stand-ins elsewhere.
 pub trait MetaExt {
     /// Modification time in nanoseconds since 1970.

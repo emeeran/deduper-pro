@@ -43,7 +43,8 @@ mkdir -p "$C/Resources/share/glib-2.0/schemas"
 cp "$BREW"/share/glib-2.0/schemas/org.gtk.gtk4.*.xml "$C/Resources/share/glib-2.0/schemas/" 2>/dev/null || true
 glib-compile-schemas "$C/Resources/share/glib-2.0/schemas"
 mkdir -p "$C/Resources/share/icons"
-cp -R "$BREW/share/icons/Adwaita" "$BREW/share/icons/hicolor" "$C/Resources/share/icons/"
+# Homebrew's are links into its own folders: copy the files they lead to (-L).
+cp -RL "$BREW/share/icons/Adwaita" "$BREW/share/icons/hicolor" "$C/Resources/share/icons/"
 cp -R data/icons/hicolor/. "$C/Resources/share/icons/hicolor/"
 gtk4-update-icon-cache -q -t "$C/Resources/share/icons/hicolor" 2>/dev/null || true
 if [ -d po ]; then
@@ -99,6 +100,10 @@ cat > "$C/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# Nothing in the app may be a link that leads nowhere.
+BROKEN=$(find "$C" -type l ! -exec test -e {} \; -print)
+if [ -n "$BROKEN" ]; then echo "Broken links in the app:"; echo "$BROKEN" | head; exit 1; fi
 
 # Relinking broke the libraries' signatures; Apple silicon runs only signed code.
 # (--deep leaves out the loaders in Resources.)

@@ -27,9 +27,10 @@ pub(crate) struct Slot {
 static TAKEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 impl Slot {
-    /// Move the file in; on failure the reservation is released.
+    /// Move the file in; on failure the reservation is released. Never replaces a file another
+    /// program put in the trash under this name.
     pub(crate) fn fill(self, src: &Path) -> std::io::Result<PathBuf> {
-        match fs::rename(src, &self.dst) {
+        match crate::sys::rename_new(src, &self.dst) {
             Ok(()) => {
                 self.untake();
                 Ok(self.dst)
@@ -103,6 +104,23 @@ fn find_by_inode(dir: &Path, src: &Path, ino: u64) -> Option<PathBuf> {
         .map(|e| e.path())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_taken_after_it_was_reserved_is_not_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (t.path().join("a"), t.path().join("trashed"));
+        fs::write(&src, "mine").unwrap();
+        fs::write(&dst, "another program's").unwrap();
+        let e = Slot { info: None, dst: dst.clone() }.fill(&src).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "another program's");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "mine");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // freedesktop Trash (Linux and other Unix systems)
 
@@ -153,6 +171,11 @@ mod imp {
         loop {
             let candidate = if i == 0 { name.clone() } else { format!("{}.{}", name, i) };
             let info = trash.join("info").join(format!("{}.trashinfo", candidate));
+            // A trashed file that lost its record still has its name.
+            if trash.join("files").join(&candidate).symlink_metadata().is_ok() {
+                i += 1;
+                continue;
+            }
             match fs::OpenOptions::new().write(true).create_new(true).open(&info) {
                 Ok(mut f) => {
                     let date = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", y, mo, d, h, mi, s);
