@@ -342,20 +342,45 @@ impl Journal {
     }
 }
 
-fn copy_preserving(src: &Path, dst: &Path) -> std::io::Result<()> {
-    let tmp = dst.with_file_name(format!(".{}.deduper-part", dst.file_name().unwrap_or_default().to_string_lossy()));
-    fs::copy(src, &tmp)?;
-    let f = fs::OpenOptions::new().write(true).open(&tmp)?;
-    let md = fs::metadata(src)?;
-    let _ = f.set_modified(md.modified()?);
-    f.sync_all()?;
-    drop(f);
-    fs::set_permissions(&tmp, md.permissions())?;
-    if !files_identical(src, &tmp)? {
-        let _ = fs::remove_file(&tmp);
-        return Err(std::io::Error::other("copy verification failed"));
+/// A free name next to `path` for a file being prepared. Never one in use, such as what a crash
+/// left behind or a file of someone else's.
+fn temp_beside(path: &Path, tag: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut tmp = path.with_file_name(format!(".{}.{}", name, tag));
+    let mut i = 0;
+    while tmp.symlink_metadata().is_ok() {
+        i += 1;
+        tmp = path.with_file_name(format!(".{}.{}.{}", name, tag, i));
     }
-    fs::rename(&tmp, dst)
+    tmp
+}
+
+/// `fs::copy` to a file that must not exist yet.
+fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
+    fs::copy(src, dst).map(|_| ()).inspect_err(|_| {
+        let _ = fs::remove_file(dst);
+    })
+}
+
+fn copy_preserving(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let tmp = temp_beside(dst, "deduper-part");
+    copy_new(src, &tmp)?;
+    (|| {
+        let f = fs::OpenOptions::new().write(true).open(&tmp)?;
+        let md = fs::metadata(src)?;
+        let _ = f.set_modified(md.modified()?);
+        f.sync_all()?;
+        drop(f);
+        fs::set_permissions(&tmp, md.permissions())?;
+        if !files_identical(src, &tmp)? {
+            return Err(std::io::Error::other("copy verification failed"));
+        }
+        crate::sys::rename_new(&tmp, dst)
+    })()
+    .inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 /// Rename, falling back to verified copy + unlink across filesystems.
@@ -366,7 +391,7 @@ pub fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     if let Some(p) = dst.parent() {
         fs::create_dir_all(p)?;
     }
-    match fs::rename(src, dst) {
+    match crate::sys::rename_new(src, dst) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             copy_preserving(src, dst)?;
@@ -497,7 +522,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                 Action::Delete => fs::remove_file(&op.src).map(|_| None),
                 Action::Reflink => reflink_replace(&op.src, &op.keeper, op.mode, op.mtime_ns).map(|_| None),
                 Action::Hardlink | Action::Symlink => {
-                    let tmp = op.src.with_file_name(format!(".{}.deduper-link", op.src.file_name().unwrap_or_default().to_string_lossy()));
+                    let tmp = temp_beside(&op.src, "deduper-link");
                     let made = if plan.action == Action::Hardlink {
                         fs::hard_link(&op.keeper, &tmp)
                     } else {
@@ -564,7 +589,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
 /// Replace `src` with a copy-on-write clone of `keeper` (FICLONE; clonefile on macOS), keeping src's mode and mtime.
 /// Fails cleanly (leaving src untouched) on file systems without clone support.
 pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> std::io::Result<()> {
-    let tmp = src.with_file_name(format!(".{}.deduper-clone", src.file_name().unwrap_or_default().to_string_lossy()));
+    let tmp = temp_beside(src, "deduper-clone");
     let res = (|| -> std::io::Result<()> {
         let to = crate::sys::clone_into(keeper, &tmp)?;
         crate::sys::set_mode(&tmp, mode & 0o7777)?;
@@ -675,9 +700,9 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
             "hardlink" | "symlink" | "reflink" => {
                 // Restore an independent copy with the original mode and mtime.
                 let keeper = PathBuf::from(keeper);
-                let tmp = src.with_file_name(format!(".{}.deduper-restore", src.file_name().unwrap_or_default().to_string_lossy()));
+                let tmp = temp_beside(&src, "deduper-restore");
                 (|| -> std::io::Result<()> {
-                    fs::copy(&keeper, &tmp)?;
+                    copy_new(&keeper, &tmp)?;
                     crate::sys::set_mode(&tmp, mode)?;
                     let f = fs::OpenOptions::new().write(true).open(&tmp)?;
                     let t = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime.max(0) as u64);
@@ -714,4 +739,41 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
         }
     }
     Ok(rep)
+}
+
+#[cfg(test)]
+mod overwrite_tests {
+    use super::*;
+
+    /// `/dev/shm` is its own file system on Linux, so this takes the copying way.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_move_to_another_drive_copies_and_removes_the_original() {
+        let here = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let Ok(there) = tempfile::tempdir_in("/dev/shm") else { return };
+        let (src, dst) = (here.path().join("a"), there.path().join("sub/a"));
+        fs::write(&src, "data").unwrap();
+        assert_ne!(crate::paths::device_of(&src), crate::paths::device_of(&dst), "the test needs two file systems");
+        move_file(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "data");
+        assert!(!src.exists());
+        assert_eq!(fs::read_dir(dst.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_copy_leaves_other_files_alone() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst, part) = (t.path().join("a"), t.path().join("b"), t.path().join(".b.deduper-part"));
+        fs::write(&src, "new").unwrap();
+        fs::write(&part, "someone else's").unwrap();
+        copy_preserving(&src, &dst).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&part).unwrap(), "someone else's");
+
+        // The destination appeared in the meantime: it stays, and nothing is left behind.
+        fs::write(&src, "newer").unwrap();
+        assert_eq!(copy_preserving(&src, &dst).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 3);
+    }
 }
