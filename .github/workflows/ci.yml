@@ -90,18 +90,33 @@ jobs:
       - run: cargo test --release -p deduper-core --no-fail-fast
       - run: cargo build --release
       - run: ./scripts/build-windows.sh
-      - name: Start the bundled app and command line tool
+      - name: Run the bundled command line tool
         run: |
+          set -x
           B=target/windows/Deduper/bin
           T=$(cygpath -u "$RUNNER_TEMP")
           $B/deduper.exe --version
-          mkdir -p "$T/s" && printf a > "$T/s/1" && printf a > "$T/s/2"
+          mkdir -p "$T/s"
+          printf a > "$T/s/1"
+          printf a > "$T/s/2"
           # Exit code 1: duplicates found.
-          $B/deduper.exe scan --min-size 0 "$(cygpath -w "$T/s")" || [ $? = 1 ]
+          code=0
+          $B/deduper.exe scan --min-size 0 "$(cygpath -w "$T/s")" || code=$?
+          [ "$code" = 1 ]
+      - name: Start the bundled app
+        run: |
+          set -x
+          B=target/windows/Deduper/bin
+          T=$(cygpath -u "$RUNNER_TEMP")
           # The bundle runs without MSYS2 on the PATH, and the window stays up.
           PATH=/c/Windows/System32:/c/Windows $B/deduper-gtk.exe > "$T/app.log" 2>&1 &
-          sleep 20; cat "$T/app.log"; kill -0 $! && kill $!
+          app=$!
+          sleep 20
+          cat "$T/app.log"
+          kill -0 $app
+          kill $app
       - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
         with:
           name: windows-installer
           path: |
