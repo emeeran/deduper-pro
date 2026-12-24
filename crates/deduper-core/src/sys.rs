@@ -213,10 +213,12 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
             return Err(e);
         }
     }
-    if to.symlink_metadata().is_ok() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
+    match to.symlink_metadata() {
+        Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} already exists", to.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(from, to),
+        // Unknown is not free.
+        Err(e) => Err(e),
     }
-    std::fs::rename(from, to)
 }
 
 /// File facts that only Unix keeps in its metadata, with stand-ins elsewhere.

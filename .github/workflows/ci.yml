@@ -57,7 +57,7 @@ jobs:
           # Exit code 1: duplicates found.
           $C/MacOS/deduper scan --min-size 0 "$RUNNER_TEMP/s" || [ $? = 1 ]
           # No dylib may still come from Homebrew.
-          if otool -L $C/MacOS/deduper-gtk $C/Frameworks/*.dylib | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+          if otool -L $C/MacOS/deduper $C/MacOS/deduper-gtk $C/Frameworks/*.dylib $C/Resources/lib/gdk-pixbuf-2.0/*/loaders/*.so | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
           # The window opens and stays up (a missing library or schema would end it at once).
           $C/MacOS/deduper-app > "$RUNNER_TEMP/app.log" 2>&1 &
           sleep 15; cat "$RUNNER_TEMP/app.log"; kill -0 $! && kill $!
