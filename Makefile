@@ -24,7 +24,7 @@ install: build
 	target/release/deduper completions bash > $(PREFIX)/share/bash-completion/completions/deduper
 	target/release/deduper completions zsh > $(PREFIX)/share/zsh/site-functions/_deduper
 	target/release/deduper completions fish > $(PREFIX)/share/fish/vendor_completions.d/deduper.fish
-	-gtk-update-icon-cache -q -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true
+	-gtk-update-icon-cache -q -f -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 
 uninstall:
 	rm -f $(PREFIX)/bin/deduper $(PREFIX)/bin/deduper-gtk $(PREFIX)/share/applications/dev.deduper.Deduper.desktop \
@@ -33,6 +33,8 @@ uninstall:
 		$(PREFIX)/share/icons/hicolor/*x*/apps/dev.deduper.Deduper.png $(PREFIX)/share/metainfo/dev.deduper.Deduper.metainfo.xml \
 		$(PREFIX)/lib/systemd/user/deduper-check.service $(PREFIX)/lib/systemd/user/deduper-check.timer $(PREFIX)/share/man/man1/deduper.1 \
 		$(PREFIX)/share/bash-completion/completions/deduper $(PREFIX)/share/zsh/site-functions/_deduper $(PREFIX)/share/fish/vendor_completions.d/deduper.fish
+	@# A cache that still lists the removed icons hides those of a system-wide install.
+	-gtk-update-icon-cache -q -f -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 
 deb: build
 	./scripts/build-deb.sh

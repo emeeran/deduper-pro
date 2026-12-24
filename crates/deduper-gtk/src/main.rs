@@ -75,7 +75,7 @@ fn main() -> glib::ExitCode {
         if let [f] = files {
             if let Some(p) = f.path().filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("csv")))
             {
-                results::open_saved(&a, p);
+                results::open_saved(&a, p, None);
                 return;
             }
         }
@@ -322,14 +322,20 @@ fn build_window(app: &adw::Application) -> Rc<App> {
     stack.add_named(&tidy::build(&app_state), Some("tidy"));
 
     let split = adw::OverlaySplitView::new();
+    // Set while the highlight is moved to match the page, which must not open a page itself.
+    let syncing = Rc::new(std::cell::Cell::new(false));
 
     {
         let a = app_state.clone();
         let hist_row = hist_row.clone();
         let tidy_row = tidy_row.clone();
         let split = split.clone();
+        let syncing = syncing.clone();
         sidebar.connect_row_selected(move |_, row| {
             let Some(row) = row else { return };
+            if syncing.get() {
+                return;
+            }
             if split.is_collapsed() {
                 split.set_show_sidebar(false);
             }
@@ -346,6 +352,28 @@ fn build_window(app: &adw::Application) -> Rc<App> {
             let idx = row.index() as usize;
             if let Some(m) = ScanMode::ALL.get(idx) {
                 a.set_mode(*m);
+            }
+        });
+    }
+    {
+        // The highlighted row follows the page, however it was opened (a saved review from
+        // History, Ctrl+H): the list reports only changes, so a click on a row left highlighted
+        // from another page would do nothing.
+        let a = app_state.clone();
+        let sidebar = sidebar.clone();
+        stack.connect_visible_child_name_notify(move |st| {
+            let row = match st.visible_child_name().as_deref() {
+                Some("history") => Some(hist_row.clone()),
+                Some("tidy") => Some(tidy_row.clone()),
+                _ => {
+                    let mode = a.state.borrow().mode;
+                    ScanMode::ALL.iter().position(|m| *m == mode).and_then(|i| sidebar.row_at_index(i as i32))
+                }
+            };
+            if sidebar.selected_row() != row {
+                syncing.set(true);
+                sidebar.select_row(row.as_ref());
+                syncing.set(false);
             }
         });
     }

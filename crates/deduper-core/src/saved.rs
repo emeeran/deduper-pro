@@ -253,20 +253,37 @@ impl SavedReview {
         let mut gone = vec![false; r.files.len()];
         let mut changed = vec![false; r.files.len()];
         let in_group: HashSet<usize> = r.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
-        for &i in &in_group {
+        // (gone, changed) of one file.
+        let look = |i: usize| {
             let f = &r.files[i];
-            if crate::cloud::is_cloud_path(&f.path.to_path_buf()) {
-                continue;
+            let path = f.path.to_path_buf();
+            if crate::cloud::is_cloud_path(&path) {
+                return (false, false);
             }
-            match std::fs::symlink_metadata(f.path.to_path_buf()) {
-                Err(_) => gone[i] = true,
-                Ok(md) if !md.file_type().is_file() => gone[i] = true,
-                Ok(md) => {
-                    if md.len() != f.size || md.mtime_ns() != f.mtime_ns || crate::sys::file_id(&md, &f.path.to_path_buf()).1 != f.ino {
-                        changed[i] = true;
-                    }
+            match std::fs::symlink_metadata(&path) {
+                Ok(md) if md.file_type().is_file() => (false, md.len() != f.size || md.mtime_ns() != f.mtime_ns || crate::sys::file_id(&md, &path).1 != f.ino),
+                _ => (true, false),
+            }
+        };
+        // Several at a time: on a network share each look waits about 10 ms for the server, which
+        // adds up to minutes for a large review. The threads wait, they do not compute.
+        let mut todo: Vec<usize> = in_group.into_iter().collect();
+        todo.sort_unstable();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let seen: Vec<(usize, (bool, bool))> = std::thread::scope(|s| {
+            let work = || {
+                let mut out = Vec::new();
+                while let Some(&i) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    out.push((i, look(i)));
                 }
-            }
+                out
+            };
+            let threads: Vec<_> = (0..todo.len().min(16)).map(|_| s.spawn(work)).collect();
+            threads.into_iter().flat_map(|t| t.join().expect("checking a saved file")).collect()
+        });
+        for (i, (g, c)) in seen {
+            gone[i] = g;
+            changed[i] = c;
         }
         fr.gone = gone.iter().filter(|x| **x).count();
         fr.changed = changed.iter().filter(|x| **x).count();

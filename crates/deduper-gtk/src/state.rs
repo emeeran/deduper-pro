@@ -4,7 +4,7 @@ use deduper_core::plan::Action;
 use deduper_core::rules::{default_rules, Rule, Selection};
 use deduper_core::{engine, Category, Modes, Progress, Root, ScanOptions, ScanResult, Stage, Thresholds};
 use gtk::{gio, glib};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -185,6 +185,8 @@ pub struct App {
     pub toasts: adw::ToastOverlay,
     pub state: RefCell<State>,
     pub hooks: Hooks,
+    /// A saved review is being read and checked; a second click must not start another reading.
+    pub opening: Cell<bool>,
 }
 
 impl App {
@@ -202,6 +204,7 @@ impl App {
             }
         }
         let app = App {
+            opening: Cell::new(false),
             window,
             stack,
             toasts,
@@ -363,7 +366,7 @@ impl App {
             f(m);
         }
         let page = self.stack.visible_child_name().map(|s| s.to_string()).unwrap_or_default();
-        if page == "history" {
+        if page == "history" || page == "tidy" {
             self.go_setup();
         }
     }

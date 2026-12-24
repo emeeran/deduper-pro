@@ -1173,7 +1173,7 @@ pub fn import_csv_dialog(app: &Rc<App>) {
         if let Ok(f) = res {
             if let Some(p) = f.path() {
                 remember_export_dir(&p);
-                open_saved(&app2, p);
+                open_saved(&app2, p, None);
             }
         }
     });
@@ -1367,7 +1367,20 @@ pub fn save_for_later(app: &Rc<App>) {
 }
 
 /// Open a saved review (or a `deduper scan --json` report), re-checking its files off the main thread.
-pub fn open_saved(app: &Rc<App>, path: PathBuf) {
+/// Every file in the review is checked first, which takes a while on a network drive: `button`
+/// (the one clicked, if any) and a toast say so until the review shows.
+pub fn open_saved(app: &Rc<App>, path: PathBuf, button: Option<&gtk::Button>) {
+    if app.opening.replace(true) {
+        return;
+    }
+    let busy = adw::Toast::new("Opening the saved results: checking that the files are still there…");
+    busy.set_timeout(0);
+    app.toasts.add_toast(busy.clone());
+    let button = button.cloned();
+    if let Some(b) = &button {
+        b.set_label("Opening…");
+        b.set_sensitive(false);
+    }
     let (tx, rx) = async_channel::bounded::<Result<(deduper_core::saved::SavedReview, deduper_core::saved::Freshness), String>>(1);
     let p2 = path.clone();
     std::thread::spawn(move || {
@@ -1379,7 +1392,14 @@ pub fn open_saved(app: &Rc<App>, path: PathBuf) {
     });
     let app = app.clone();
     glib::spawn_future_local(async move {
-        match rx.recv().await {
+        let res = rx.recv().await;
+        app.opening.set(false);
+        busy.dismiss();
+        if let Some(b) = &button {
+            b.set_label("Open");
+            b.set_sensitive(true);
+        }
+        match res {
             Ok(Ok((rev, fr))) => app.load_review(rev, Some(path), &fr),
             Ok(Err(e)) => app.toast(&format!("Could not open: {}", e)),
             Err(_) => {}
@@ -1405,7 +1425,7 @@ pub fn open_saved_dialog(app: &Rc<App>) {
     dlg.open(Some(&app.window), gio::Cancellable::NONE, move |res| {
         if let Ok(f) = res {
             if let Some(p) = f.path() {
-                open_saved(&app2, p);
+                open_saved(&app2, p, None);
             }
         }
     });
@@ -2876,7 +2896,7 @@ pub fn build_history(app: &Rc<App>) -> gtk::Widget {
                 {
                     let app = app.clone();
                     let p = sv.path.to_path_buf();
-                    open_b.connect_clicked(move |_| open_saved(&app, p.clone()));
+                    open_b.connect_clicked(move |b| open_saved(&app, p.clone(), Some(b)));
                 }
                 let del = gtk::Button::from_icon_name("user-trash-symbolic");
                 del.add_css_class("flat");

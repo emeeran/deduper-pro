@@ -561,6 +561,7 @@ set.
 4. **System folders are refused.** Paths under `/usr`, `/etc`, `/boot`, `/bin`, `/sbin`, `/lib`,
    `/lib64`, `/opt`, `/var`, `/srv`, `/root`, `/snap`, `/proc`, `/sys`, `/dev`, `/run` are
    refused unless `allow_system` is explicitly true (the shipped front ends never set it).
+   Removable drives mounted under `/run/media` are allowed.
 5. **Only identical content may be deleted or replaced by links/clones.** Delete, hardlink,
    symlink and reflink require byte identity with the keeper, as described above.
 6. **Hardlinks and clones must stay on one filesystem.** Hardlink and reflink are skipped with a

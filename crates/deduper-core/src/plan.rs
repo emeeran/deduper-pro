@@ -88,11 +88,13 @@ pub const PROTECTED: &[&str] = &["/System", "/Library", "/Applications", "/usr",
 pub const PROTECTED: &[&str] =
     &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
 
+/// Whether a path lies in a protected system location. Removable drives mount under /run/media on
+/// many Linux systems: those hold the user's own files, as in `scan::is_system_path`.
 pub fn is_protected(p: &Path) -> bool {
     if cfg!(windows) {
         return under_any_drive(p, &["windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information"]);
     }
-    PROTECTED.iter().any(|s| p.starts_with(s))
+    PROTECTED.iter().any(|s| p.starts_with(s)) && !p.starts_with("/run/media")
 }
 
 /// Whether a Windows path lies in one of `folders` (lowercase, backslash-separated, relative to the
@@ -284,6 +286,17 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
 mod path_tests {
     use super::{move_destination, under_any_drive};
     use std::path::Path;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn removable_drives_are_not_system_folders() {
+        use super::is_protected;
+        assert!(!is_protected(Path::new("/run/media/me/MY USB/photos/a.jpg")));
+        assert!(!is_protected(Path::new("/media/me/USB/a.jpg")));
+        assert!(is_protected(Path::new("/run/user/1000/doc")));
+        assert!(is_protected(Path::new("/run/mediaserver/a")), "a longer name is not the folder");
+        assert!(is_protected(Path::new("/usr/lib/a.so")));
+    }
 
     #[test]
     #[cfg(unix)]

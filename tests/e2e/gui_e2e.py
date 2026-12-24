@@ -610,6 +610,11 @@ def main():
         check("the saved review opens with its exclusion", wait_for("label", regex=r"· excluded from selection$", timeout=20))
         check("and its selection", find_all("label", regex=rf"^{n_after} files selected") if n_after else find_all("label", "No files selected"))
         shot("saved-opened")
+        # The History row is still highlighted here: clicking it must open History again.
+        click(wait_for("label", "History"))
+        check("History opens again from a saved review", wait_for("label", "Saved for later", timeout=10))
+        click(wait_for("push button", "Open"))
+        wait_for("label", regex=r"· excluded from selection$", timeout=20)
 
         log("step 16: User Manual, CSV export and import")
         fkey("F10")
