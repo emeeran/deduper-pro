@@ -239,7 +239,7 @@ fn rules_from(a: &Args) -> Result<Vec<Rule>, String> {
 }
 
 fn abs(p: &str) -> String {
-    std::fs::canonicalize(p).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
+    deduper_core::sys::canonical(std::path::Path::new(p)).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string())
 }
 
 fn action_from(a: &Args) -> Result<Option<Action>, String> {
@@ -301,13 +301,8 @@ fn print_groups(r: &ScanResult, quiet: bool) {
 
 /// "2026-11-26 14:05" in local time.
 fn local_time(secs: i64) -> String {
-    let t = secs as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: localtime_r writes into our zeroed struct and reads the time value we pass.
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
-        return secs.to_string();
-    }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
+    let (y, mo, d, h, mi, _) = deduper_core::sys::local_time(secs);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, mo, d, h, mi)
 }
 
 fn print_csv(r: &ScanResult, a: &Args) {

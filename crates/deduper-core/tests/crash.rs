@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! A crash in the middle of a batch (the process aborted right after a file changed and before the
 //! journal recorded it) must leave a batch that `undo` fully reverses. The journal records ops in
 //! chunks, so after a crash many ops can still be "pending" although their files already changed.

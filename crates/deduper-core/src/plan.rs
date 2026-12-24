@@ -89,14 +89,25 @@ pub const PROTECTED: &[&str] =
     &["/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/var", "/srv", "/root", "/snap", "/proc", "/sys", "/dev", "/run"];
 
 pub fn is_protected(p: &Path) -> bool {
+    if cfg!(windows) {
+        return under_any_drive(p, &["windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information"]);
+    }
     PROTECTED.iter().any(|s| p.starts_with(s))
+}
+
+/// Whether a Windows path lies in one of `folders` (lowercase, backslash-separated, relative to the
+/// drive) on any drive. Windows ignores case in names, so the comparison does too.
+pub fn under_any_drive(p: &Path, folders: &[&str]) -> bool {
+    let s = p.to_string_lossy().to_lowercase().replace('/', "\\");
+    let Some(i) = s.find(":\\") else { return false };
+    let rest = &s[i + 2..];
+    folders.iter().any(|f| rest == *f || rest.strip_prefix(f).is_some_and(|r| r.starts_with('\\')))
 }
 
 pub fn batch_name() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+    let (y, mo, d, h, mi, s) = crate::sys::local_time(secs);
+    format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", y, mo, d, h, mi, s)
 }
 
 /// Destination for a moved file: the original absolute path re-rooted under the batch folder,
@@ -249,4 +260,21 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
     }
     let bytes = ops.iter().map(|o| o.size).sum();
     Ok(Plan { action, batch, ops, bytes, warnings, dest_roots })
+}
+
+#[cfg(test)]
+mod windows_path_tests {
+    use super::under_any_drive;
+    use std::path::Path;
+
+    #[test]
+    fn windows_folders_match_on_any_drive_and_in_any_case() {
+        let sys = ["windows", "program files"];
+        assert!(under_any_drive(Path::new(r"C:\Windows\System32\a.dll"), &sys));
+        assert!(under_any_drive(Path::new(r"D:\PROGRAM FILES\x"), &sys));
+        assert!(under_any_drive(Path::new(r"\\?\C:\windows"), &sys));
+        assert!(!under_any_drive(Path::new(r"C:\Windows.old\a"), &sys), "a longer name is not the folder");
+        assert!(!under_any_drive(Path::new(r"C:\Users\me\Windows\a"), &sys), "only at the top of the drive");
+        assert!(!under_any_drive(Path::new("/home/me/windows"), &sys));
+    }
 }

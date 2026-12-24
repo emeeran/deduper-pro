@@ -48,17 +48,15 @@ pub fn default_dupes_dir() -> PathBuf {
 
 /// Device id of `path`, or of its nearest existing ancestor (for folders not created yet).
 pub fn device_of(path: &std::path::Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    path.ancestors().find_map(|p| std::fs::metadata(p).ok()).map(|m| m.dev())
+    path.ancestors().find_map(|p| std::fs::metadata(p).ok().map(|m| crate::sys::device(&m, p)))
 }
 
 /// The mount point that holds `path`: the highest ancestor still on the same device.
 pub fn mount_root(path: &std::path::Path) -> PathBuf {
-    use std::os::unix::fs::MetadataExt;
     let Some(dev) = device_of(path) else { return PathBuf::from("/") };
     let mut top = path.ancestors().find(|p| std::fs::metadata(p).is_ok()).unwrap_or(std::path::Path::new("/")).to_path_buf();
     while let Some(parent) = top.parent() {
-        if std::fs::metadata(parent).map(|m| m.dev() != dev).unwrap_or(true) {
+        if std::fs::metadata(parent).map(|m| crate::sys::device(&m, parent) != dev).unwrap_or(true) {
             break;
         }
         top = parent.to_path_buf();
@@ -68,10 +66,7 @@ pub fn mount_root(path: &std::path::Path) -> PathBuf {
 
 /// Whether we could create files at `path` (checks the nearest existing ancestor).
 pub fn writable(path: &std::path::Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Some(existing) = path.ancestors().find(|p| p.exists()) else { return false };
-    let Ok(c) = std::ffi::CString::new(existing.as_os_str().as_bytes()) else { return false };
-    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+    path.ancestors().find(|p| p.exists()).is_some_and(crate::sys::can_write)
 }
 
 /// Days after which moved duplicates are offered for permanent emptying.
@@ -176,13 +171,7 @@ pub fn free_space(path: &Path) -> Option<(u64, u64)> {
             return None;
         }
     }
-    let c = std::ffi::CString::new(p.as_os_str().to_string_lossy().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    Some((st.f_bavail as u64 * st.f_frsize as u64, st.f_blocks as u64 * st.f_frsize as u64))
+    crate::sys::disk_space(&p)
 }
 
 /// Folder that holds permanently deleted files for a few seconds, so the delete can be undone.

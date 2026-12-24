@@ -91,10 +91,9 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
 
 /// Fills `buf` from `offset` (fewer bytes at the end of the file), without moving the file position.
 fn read_full_at(f: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
-    use std::os::unix::fs::FileExt;
     let mut off = 0;
     while off < buf.len() {
-        let r = f.read_at(&mut buf[off..], offset + off as u64)?;
+        let r = crate::sys::read_at(f, &mut buf[off..], offset + off as u64)?;
         if r == 0 {
             break;
         }

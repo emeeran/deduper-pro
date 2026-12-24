@@ -133,6 +133,7 @@ impl Default for ScanOptions {
                 "**/.Trash-*".into(),
                 "**/.Trash".into(),
                 "**/.Trashes".into(),
+                "**/$Recycle.Bin".into(),
                 "**/Library/Caches".into(),
                 "**/dupes-found".into(),
                 "*.part".into(),

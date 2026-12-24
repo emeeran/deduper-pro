@@ -66,6 +66,48 @@ jobs:
           name: macos-dmg
           path: target/macos/*.dmg
 
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-python
+      - run: cargo test --release -p deduper-core
+      - run: cargo build --release
+      - run: ./scripts/build-windows.sh
+      - name: Start the bundled app and command line tool
+        run: |
+          B=target/windows/Deduper/bin
+          T=$(cygpath -u "$RUNNER_TEMP")
+          $B/deduper.exe --version
+          mkdir -p "$T/s" && printf a > "$T/s/1" && printf a > "$T/s/2"
+          # Exit code 1: duplicates found.
+          $B/deduper.exe scan --min-size 0 "$(cygpath -w "$T/s")" || [ $? = 1 ]
+          # The bundle runs without MSYS2 on the PATH, and the window stays up.
+          PATH=/c/Windows/System32:/c/Windows $B/deduper-gtk.exe > "$T/app.log" 2>&1 &
+          sleep 20; cat "$T/app.log"; kill -0 $! && kill $!
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-installer
+          path: |
+            target/windows/*.exe
+            target/windows/*.zip
+
   deny:
     runs-on: ubuntu-24.04
     steps:

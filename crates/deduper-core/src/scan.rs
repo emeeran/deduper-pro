@@ -4,11 +4,11 @@
 //! later, when the exact pipeline reads them anyway (see `exact::partial_read`).
 use crate::category;
 use crate::model::{Category, FileEntry, ScanOptions};
+use crate::sys::MetaExt;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -32,6 +32,9 @@ pub const SYSTEM_PATHS: &[&str] = &["/dev", "/System", "/private/var/vm", "/Volu
 /// Whether a path lies in a system folder. Removable drives mount under /run/media on many
 /// systems (Fedora, Arch, openSUSE), so that part of /run is scanned.
 pub fn is_system_path(path: &Path) -> bool {
+    if cfg!(windows) {
+        return crate::plan::under_any_drive(path, &["$recycle.bin", "system volume information", "windows\\winsxs", "windows\\installer"]);
+    }
     SYSTEM_PATHS.iter().any(|s| path.starts_with(s)) && !path.starts_with("/run/media")
 }
 
@@ -96,7 +99,8 @@ impl<'a> Walker<'a> {
     /// the entries that are not files.
     pub fn run(self, on_progress: &(dyn Fn(u64, u64) + Sync)) -> (Vec<FileEntry>, Vec<(PathBuf, String)>, Outside) {
         // Nested roots: a file reachable from two roots is listed once, under the deepest root.
-        let mut roots: Vec<(usize, PathBuf)> = self.opts.roots.iter().enumerate().filter_map(|(i, r)| fs::canonicalize(&r.path).ok().map(|p| (i, p))).collect();
+        let mut roots: Vec<(usize, PathBuf)> =
+            self.opts.roots.iter().enumerate().filter_map(|(i, r)| crate::sys::canonical(&r.path).ok().map(|p| (i, p))).collect();
         // The same folder given twice (e.g. once as normal, once as protected) is scanned once,
         // and protected wins.
         roots.sort_by(|a, b| a.1.cmp(&b.1).then(self.opts.roots[b.0].reference.cmp(&self.opts.roots[a.0].reference)));
@@ -106,7 +110,7 @@ impl<'a> Walker<'a> {
         roots.par_iter().for_each(|(idx, path)| {
             let skip: Vec<&PathBuf> = claimed.iter().filter(|c| *c != path && c.starts_with(path)).collect();
             match fs::metadata(path) {
-                Ok(md) if md.is_dir() => self.walk_dir(path, *idx, md.dev(), &skip, on_progress),
+                Ok(md) if md.is_dir() => self.walk_dir(path, *idx, crate::sys::device(&md, path), &skip, on_progress),
                 Ok(md) if md.is_file() => {
                     self.visit_file(path, *idx, &md, None);
                 }
@@ -187,10 +191,10 @@ impl<'a> Walker<'a> {
                     }
                 };
                 if md.is_dir() {
-                    if self.opts.stay_on_filesystem && md.dev() != dev {
+                    if self.opts.stay_on_filesystem && crate::sys::device(&md, &path) != dev {
                         break 'entry false;
                     }
-                    if self.opts.follow_symlinks && !self.visited_dirs.lock().unwrap().insert((md.dev(), md.ino())) {
+                    if self.opts.follow_symlinks && !self.visited_dirs.lock().unwrap().insert(crate::sys::dir_id(&md, &path)) {
                         break 'entry false; // symlink loop
                     }
                     subdirs.push(path);
@@ -226,7 +230,7 @@ impl<'a> Walker<'a> {
         // Online-only cloud files (Nextcloud/ownCloud virtual files, OneDrive/Dropbox placeholders):
         // no data on disk, and opening them would start a download.
         let lname = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if md.blocks() == 0 && size > 4096 || lname.ends_with(".nextcloud") || lname.ends_with(".owncloud") || lname.ends_with(".icloud") {
+        if md.allocated_blocks() == 0 && size > 4096 || lname.ends_with(".nextcloud") || lname.ends_with(".owncloud") || lname.ends_with(".icloud") {
             self.placeholders.fetch_add(1, Ordering::Relaxed);
             return false;
         }
@@ -241,18 +245,19 @@ impl<'a> Walker<'a> {
         if !self.opts.categories.is_empty() && !self.opts.categories.contains(&category) {
             return false;
         }
+        let (dev, ino) = crate::sys::file_id(md, path);
         let entry = FileEntry {
             path: match (dir, path.file_name()) {
                 (Some(d), Some(name)) => crate::FilePath::new(d.clone(), name),
                 _ => path.into(),
             },
             size,
-            dev: md.dev(),
-            ino: md.ino(),
-            nlink: md.nlink().min(u32::MAX as u64) as u32,
-            mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(),
-            ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(),
-            mode: md.permissions().mode(),
+            dev,
+            ino,
+            nlink: md.links().min(u32::MAX as u64) as u32,
+            mtime_ns: md.mtime_ns(),
+            ctime_ns: md.ctime_ns(),
+            mode: md.unix_mode(),
             category,
             reference: self.opts.roots[root].reference,
             root: root as u32,

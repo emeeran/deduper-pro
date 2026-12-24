@@ -2,6 +2,8 @@
 //!
 //! Layout: scan-mode sidebar on the left; on the right a three-step flow
 //! (choose folders -> scan -> review and fix), plus a history page for undo.
+// No console window behind the app on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod cloud;
 mod i18n;
 mod manual;

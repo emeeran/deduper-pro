@@ -93,6 +93,7 @@ fn a_folder_that_lost_a_file_leaves_its_group() {
 }
 
 #[test]
+#[cfg(unix)]
 fn folders_holding_the_same_links_are_copies_and_different_links_are_not() {
     let t = tempfile::tempdir().unwrap();
     for dir in ["a", "b", "c"] {

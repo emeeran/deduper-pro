@@ -40,6 +40,7 @@ cp -R data/icons/hicolor/. "$C/Resources/share/icons/hicolor/"
 gtk4-update-icon-cache -q -t "$C/Resources/share/icons/hicolor" 2>/dev/null || true
 if [ -d po ]; then
   for po in po/*.po; do
+    [ -f "$po" ] || continue
     lang=$(basename "$po" .po)
     mkdir -p "$C/Resources/share/locale/$lang/LC_MESSAGES"
     msgfmt -o "$C/Resources/share/locale/$lang/LC_MESSAGES/deduper.mo" "$po"

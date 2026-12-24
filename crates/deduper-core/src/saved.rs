@@ -7,9 +7,9 @@
 //! excluded, so nothing acts on stale facts. (Execution re-checks each file again anyway.)
 use crate::model::{Group, ScanResult};
 use crate::rules::{auto_select, default_rules, Selection};
+use crate::sys::MetaExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const FORMAT: &str = "deduper-review";
@@ -262,8 +262,7 @@ impl SavedReview {
                 Err(_) => gone[i] = true,
                 Ok(md) if !md.file_type().is_file() => gone[i] = true,
                 Ok(md) => {
-                    let mtime = md.mtime() * 1_000_000_000 + md.mtime_nsec();
-                    if md.len() != f.size || mtime != f.mtime_ns || md.ino() != f.ino {
+                    if md.len() != f.size || md.mtime_ns() != f.mtime_ns || crate::sys::file_id(&md, &f.path.to_path_buf()).1 != f.ino {
                         changed[i] = true;
                     }
                 }
