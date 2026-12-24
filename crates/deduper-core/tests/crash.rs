@@ -21,6 +21,29 @@ const CHILD_ACTION: &str = "DEDUPER_CRASH_TEST_ACTION";
 /// Tests set XDG_DATA_HOME (where the Trash is); one at a time.
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Under target/: macOS keeps its temporary folder in /private, which Deduper never changes.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+/// Trash into `dir`: `data/Trash`, or `.Trash` in the home folder on macOS.
+fn use_trash_in(dir: &Path) {
+    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    if cfg!(target_os = "macos") {
+        std::env::set_var("HOME", dir);
+    }
+}
+
+/// How many files, and records of files, are in that trash (macOS keeps no records).
+fn trash_counts(dir: &Path) -> (usize, usize) {
+    let count = |sub: &str| fs::read_dir(dir.join(sub)).unwrap().count();
+    if cfg!(target_os = "macos") {
+        (count(".Trash"), count(".Trash"))
+    } else {
+        (count("data/Trash/files"), count("data/Trash/info"))
+    }
+}
+
 /// `pairs` files in `a/` with an identical copy of each in `b/`.
 fn make_library(dir: &Path, pairs: usize) {
     for i in 0..pairs {
@@ -46,7 +69,7 @@ fn action(name: &str, dir: &Path) -> Action {
 
 /// Scan, auto-select and execute in this process (the child side).
 fn run_batch(dir: &Path, act: &str) -> deduper_core::exec::ExecReport {
-    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    use_trash_in(dir);
     let roots = ["a", "b"].iter().map(|s| Root { path: dir.join("lib").join(s), reference: false }).collect();
     let opts = ScanOptions { roots, cache_path: None, min_size: 1, modes: Modes::default(), ..Default::default() };
     let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
@@ -101,7 +124,7 @@ fn crash_child(dir: &Path, act: &str, crash_after: usize) {
 }
 
 fn libc_sigabrt() -> i32 {
-    6 // SIGABRT on Linux
+    6 // SIGABRT on Linux and macOS
 }
 
 /// The child side; does nothing when run as a normal test.
@@ -115,9 +138,9 @@ fn crash_child_entry() {
 
 fn crash_then_undo(act: &str, pairs: usize, crash_after: usize) {
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let dir = t.path();
-    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    use_trash_in(dir);
     make_library(dir, pairs);
     let before = snapshot(dir);
     crash_child(dir, act, crash_after);
@@ -145,8 +168,7 @@ fn crash_then_undo(act: &str, pairs: usize, crash_after: usize) {
     assert_eq!(states.get("undone").copied().unwrap_or(0), crash_after as i64, "{}: {:?}", act, states);
     assert_eq!(states.get("pending"), None, "{}: ops left pending: {:?}", act, states);
     if act == "trash" {
-        assert_eq!(fs::read_dir(dir.join("data/Trash/files")).unwrap().count(), 0, "trash not emptied by undo");
-        assert_eq!(fs::read_dir(dir.join("data/Trash/info")).unwrap().count(), 0, "trash info left behind");
+        assert_eq!(trash_counts(dir), (0, 0), "files or records left in the trash by undo");
     }
 }
 
@@ -167,7 +189,7 @@ fn crash_in_a_later_chunk_then_undo_restores_everything() {
 
 #[test]
 fn crash_mid_delete_is_recorded_truthfully() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let dir = t.path();
     make_library(dir, 12);
     crash_child(dir, "delete", 5);
@@ -189,11 +211,11 @@ fn crash_mid_delete_is_recorded_truthfully() {
 
 #[test]
 fn cancel_leaves_no_pending_rows() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let dir = t.path();
     make_library(dir, 6);
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    use_trash_in(dir);
     let roots = ["a", "b"].iter().map(|s| Root { path: dir.join("lib").join(s), reference: false }).collect();
     let opts = ScanOptions { roots, cache_path: None, min_size: 1, modes: Modes::default(), ..Default::default() };
     let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
@@ -218,11 +240,11 @@ fn cancel_leaves_no_pending_rows() {
 
 #[test]
 fn trash_reservations_of_skipped_and_cancelled_files_are_released() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let dir = t.path();
     make_library(dir, 8);
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+    use_trash_in(dir);
     let roots = ["a", "b"].iter().map(|s| Root { path: dir.join("lib").join(s), reference: false }).collect();
     let opts = ScanOptions { roots, cache_path: None, min_size: 1, modes: Modes::default(), ..Default::default() };
     let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
@@ -242,10 +264,8 @@ fn trash_reservations_of_skipped_and_cancelled_files_are_released() {
     assert!(rep.cancelled);
     assert_eq!(rep.done, 4);
     assert_eq!(rep.skipped.len(), 1);
-    let count = |sub: &str| fs::read_dir(dir.join("data/Trash").join(sub)).unwrap().count();
-    assert_eq!(count("files"), 4);
-    assert_eq!(count("info"), 4, "a .trashinfo was left for a file that is not in the Trash");
+    assert_eq!(trash_counts(dir), (4, 4), "a .trashinfo was left for a file that is not in the Trash");
     let u = undo(&mut j, rep.batch_id).unwrap();
     assert_eq!(u.restored, 4);
-    assert_eq!((count("files"), count("info")), (0, 0));
+    assert_eq!(trash_counts(dir), (0, 0));
 }

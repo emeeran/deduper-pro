@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub fn trash_file(src: &Path) -> std::io::Result<PathBuf> {
     let slot = reserve(src)?;
     if let Some(info) = &slot.info {
-        fs::File::open(info)?.sync_all()?;
+        sync_info(info)?;
     }
     slot.fill(src)
 }
@@ -55,6 +55,11 @@ impl Slot {
     }
 }
 
+/// Windows only syncs files open for writing.
+fn sync_info(info: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(info)?.sync_all()
+}
+
 /// Make freshly written records durable: one file system sync per trash drive instead of an fsync
 /// per file (falls back to per-file fsync where that fails).
 pub(crate) fn sync_infos(slots: &[&Slot]) {
@@ -64,9 +69,7 @@ pub(crate) fn sync_infos(slots: &[&Slot]) {
     for dir in dirs {
         if !crate::sys::sync_file_system(dir) {
             for info in slots.iter().filter_map(|s| s.info.as_deref()).filter(|i| i.parent() == Some(dir)) {
-                if let Ok(f) = fs::File::open(info) {
-                    let _ = f.sync_all();
-                }
+                let _ = sync_info(info);
             }
         }
     }

@@ -8,6 +8,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+/// Under target/: macOS keeps its temporary folder in /private, which Deduper never changes.
+fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 fn write(p: &Path, data: &[u8]) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, data).unwrap();
@@ -19,7 +24,7 @@ fn blob(seed: u8, len: usize) -> Vec<u8> {
 
 #[test]
 fn save_exclude_reopen_and_recheck() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path().join("lib");
     for (i, name) in ["a", "b", "c"].iter().enumerate() {
         write(&d.join(format!("keep/{}.bin", name)), &blob(i as u8, 20_000 + i));
@@ -76,7 +81,7 @@ fn save_exclude_reopen_and_recheck() {
 
 #[test]
 fn opens_a_plain_scan_report() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path();
     write(&d.join("x/1.bin"), &blob(1, 5000));
     write(&d.join("y/1.bin"), &blob(1, 5000));
@@ -92,8 +97,9 @@ fn opens_a_plain_scan_report() {
 #[test]
 fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
     use deduper_core::report::{from_csv, parse_csv, to_csv_full};
-    let t = tempfile::tempdir().unwrap();
-    let d = t.path().join("lib, with \"quotes\"");
+    let t = tempdir();
+    // Windows allows no quotes in names.
+    let d = t.path().join(if cfg!(windows) { "lib, with commas" } else { "lib, with \"quotes\"" });
     for (i, name) in ["a", "b", "c"].iter().enumerate() {
         write(&d.join(format!("keep/{}.bin", name)), &blob(i as u8, 9_000 + i));
         write(&d.join(format!("copy 1/{}.bin", name)), &blob(i as u8, 9_000 + i));
@@ -140,7 +146,7 @@ fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
         .collect::<Vec<_>>()
         .join("\r\n")
         .replace(";false;false;false", ";false;true;false");
-    let gone = r.files.iter().find(|f| f.path.to_string_lossy().contains("copy 2/c.bin")).unwrap().path.to_path_buf();
+    let gone = r.files.iter().find(|f| f.path.to_path_buf().ends_with("copy 2/c.bin")).unwrap().path.to_path_buf();
     fs::remove_file(&gone).unwrap();
     let mut ed = from_csv(&semi, "edited").unwrap();
     ed.refresh();
@@ -163,7 +169,7 @@ fn csv_round_trip_keeps_selection_keepers_and_exclusions() {
 
 #[test]
 fn the_saved_list_reads_the_summary_and_still_lists_older_files() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempdir();
     let d = t.path().join("lib");
     for i in 0..3u8 {
         write(&d.join(format!("a/{}.bin", i)), &blob(i, 30_000));

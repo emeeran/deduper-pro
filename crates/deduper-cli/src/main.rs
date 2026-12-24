@@ -131,9 +131,6 @@ struct Args {
 fn parse() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let cmd = it.next().ok_or_else(|| HELP.to_string())?;
-    if cmd == "-V" || cmd == "--version" {
-        return Err(format!("deduper {}", env!("CARGO_PKG_VERSION")));
-    }
     let mut a = Args {
         cmd,
         paths: vec![],
@@ -179,8 +176,11 @@ fn parse() -> Result<Args, String> {
             "--last" => a.last = true,
             "--days" => a.days = Some(val("--days")?.parse().map_err(|_| "bad --days")?),
             "--format" => a.format = Some(val("--format")?),
-            "-V" | "--version" => return Err(format!("deduper {}", env!("CARGO_PKG_VERSION"))),
-            "-h" | "--help" => return Err(HELP.into()),
+            // Asked for after a command, they replace it.
+            "-V" | "--version" | "-h" | "--help" => {
+                a.cmd = x;
+                return Ok(a);
+            }
             s if s.starts_with("--") => return Err(format!("unknown option {}\n\n{}", s, HELP)),
             _ => a.paths.push(x),
         }

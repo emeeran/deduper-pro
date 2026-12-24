@@ -368,7 +368,7 @@ pub fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             copy_preserving(src, dst)?;
             fs::remove_file(src)
         }

@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(a.to_path_buf(), PathBuf::from("/x/y/a.txt"));
         assert!(a == *Path::new("/x/y/a.txt"));
         assert!(a.starts_with("/x") && a.starts_with("/x/y/a.txt") && !a.starts_with("/x/y/a"));
-        assert_eq!(serde_json::to_string(&a).unwrap(), "\"/x/y/a.txt\"");
+        assert_eq!(serde_json::to_string(&a).unwrap(), serde_json::to_string(&a.to_path_buf()).unwrap());
         let back: FilePath = serde_json::from_str("\"/x/y/a.txt\"").unwrap();
         assert_eq!(back, a);
         let bare = FilePath::from(Path::new("a.txt"));

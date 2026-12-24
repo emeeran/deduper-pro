@@ -18,7 +18,7 @@ fn blob(seed: u8, len: usize) -> Vec<u8> {
 fn duplicate_folders(root: &Path) -> Vec<Vec<PathBuf>> {
     let opts = ScanOptions { roots: vec![Root { path: root.to_path_buf(), reference: false }], cache_path: None, ..Default::default() };
     let r = engine::scan(&opts, &AtomicBool::new(false), &|_| {});
-    let base = std::fs::canonicalize(root).unwrap();
+    let base = deduper_core::sys::canonical(root).unwrap();
     let mut out: Vec<Vec<PathBuf>> = r
         .folders
         .iter()
@@ -40,6 +40,17 @@ fn identical_folders_are_reported() {
         write(&t.path().join(dir).join("y.bin"), &blob(2, 30_000));
     }
     assert_eq!(duplicate_folders(t.path()), vec![vec![PathBuf::from("a"), PathBuf::from("b")]]);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_root_reached_through_a_link_still_reports_its_folders() {
+    let t = tempfile::tempdir().unwrap();
+    for dir in ["a", "b"] {
+        write(&t.path().join("real").join(dir).join("x.bin"), &blob(1, 20_000));
+    }
+    std::os::unix::fs::symlink(t.path().join("real"), t.path().join("link")).unwrap();
+    assert_eq!(duplicate_folders(&t.path().join("link")), vec![vec![PathBuf::from("a"), PathBuf::from("b")]]);
 }
 
 #[test]

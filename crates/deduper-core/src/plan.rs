@@ -113,8 +113,26 @@ pub fn batch_name() -> String {
 /// Destination for a moved file: the original absolute path re-rooted under the batch folder,
 /// so names never collide and the layout is obvious when restoring by hand.
 pub fn move_destination(dir: &Path, batch: &str, src: &Path) -> PathBuf {
-    let rel = src.strip_prefix("/").unwrap_or(src);
-    dir.join(batch).join(rel)
+    use std::path::{Component, Prefix};
+    let mut dst = dir.join(batch);
+    for c in src.components() {
+        match c {
+            // `..` (possible in an imported list) must not lead out of the batch folder.
+            Component::RootDir | Component::ParentDir => {}
+            // Joining a drive or share as it is would replace the whole path: it becomes a folder
+            // (`C`, or `server\share`).
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => dst.push((d as char).to_string()),
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    dst.push(server);
+                    dst.push(share);
+                }
+                Prefix::Verbatim(n) | Prefix::DeviceNS(n) => dst.push(n),
+            },
+            c => dst.push(c),
+        }
+    }
+    dst
 }
 
 pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system: bool) -> Result<Plan, String> {
@@ -263,9 +281,25 @@ pub fn build_plan(r: &ScanResult, sel: &Selection, action: Action, allow_system:
 }
 
 #[cfg(test)]
-mod windows_path_tests {
-    use super::under_any_drive;
+mod path_tests {
+    use super::{move_destination, under_any_drive};
     use std::path::Path;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_moved_file_keeps_its_folders_under_the_batch() {
+        assert_eq!(move_destination(Path::new("/d"), "b", Path::new("/home/me/a.txt")), Path::new("/d/b/home/me/a.txt"));
+        assert_eq!(move_destination(Path::new("/d"), "b", Path::new("/../../a.txt")), Path::new("/d/b/a.txt"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_moved_file_keeps_its_drive_and_folders_under_the_batch() {
+        let to = |src: &str| move_destination(Path::new(r"D:\dupes"), "b", Path::new(src));
+        assert_eq!(to(r"C:\Users\me\a.txt"), Path::new(r"D:\dupes\b\C\Users\me\a.txt"));
+        assert_eq!(to(r"\\?\C:\Users\me\a.txt"), Path::new(r"D:\dupes\b\C\Users\me\a.txt"));
+        assert_eq!(to(r"\\nas\photos\a.jpg"), Path::new(r"D:\dupes\b\nas\photos\a.jpg"));
+    }
 
     #[test]
     fn windows_folders_match_on_any_drive_and_in_any_case() {

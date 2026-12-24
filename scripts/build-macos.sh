@@ -25,10 +25,18 @@ PIXVER=$(pkg-config --variable=gdk_pixbuf_binary_version gdk-pixbuf-2.0)
 LOADERS="$C/Resources/lib/gdk-pixbuf-2.0/$PIXVER/loaders"
 mkdir -p "$LOADERS"
 cp "$PIX"/*.so "$LOADERS/"
+# The cache lists loaders by absolute path; the launcher fills in where the app is. Made from
+# Homebrew's own copies: the bundled ones load only inside the app.
+GDK_PIXBUF_MODULEDIR="$PIX" gdk-pixbuf-query-loaders \
+  | sed -E "s|^\"[^\"]*/([^/\"]+\.so)\"|\"@CONTENTS@/Resources/lib/gdk-pixbuf-2.0/$PIXVER/loaders/\1\"|" > "$C/Resources/lib/loaders.cache.in"
+grep -q '^"@CONTENTS@.*svg' "$C/Resources/lib/loaders.cache.in"
 args=(); for f in "$LOADERS"/*.so; do args+=(-x "$f"); done
 dylibbundler -of -b -cd -ns "${args[@]}" -d "$C/Frameworks" -p @executable_path/../Frameworks/ -s "$BREW/lib"
-# The cache lists loaders by absolute path; the launcher fills in where the app is.
-GDK_PIXBUF_MODULEDIR="$LOADERS" gdk-pixbuf-query-loaders | sed "s|$REPO/$C|@CONTENTS@|g" > "$C/Resources/lib/loaders.cache.in"
+# A library that had several search paths now has the same one several times, which macOS refuses.
+RPATH=@executable_path/../Frameworks/
+for f in "$LOADERS"/*.so "$C"/Frameworks/*.dylib "$C"/MacOS/deduper*; do
+  while [ "$(otool -l "$f" | grep -c "path $RPATH ")" -gt 1 ]; do install_name_tool -delete_rpath "$RPATH" "$f"; done
+done
 
 # Data: settings schemas, icon themes, locales.
 mkdir -p "$C/Resources/share/glib-2.0/schemas"
@@ -93,6 +101,8 @@ cat > "$C/Info.plist" <<PLIST
 PLIST
 
 # Relinking broke the libraries' signatures; Apple silicon runs only signed code.
+# (--deep leaves out the loaders in Resources.)
+codesign --force --sign - "$LOADERS"/*.so
 codesign --force --deep --sign - "$APP"
 
 DMG="$OUT/Deduper-$VERSION-macos-$ARCH.dmg"
