@@ -98,13 +98,15 @@ fn valid_name(n: &str) -> bool {
     !n.is_empty() && !n.starts_with(' ') && !n.starts_with('-') && n.chars().all(|c| c.is_alphanumeric() || " _-.+@".contains(c))
 }
 
-/// `remote:path` (not an absolute or relative local path).
+/// `remote:path` (not an absolute or relative local path). On Windows a single letter is a drive, as
+/// it is to rclone.
 pub fn is_cloud_path(p: &Path) -> bool {
     let Some(s) = p.to_str() else { return false };
     if s.starts_with('/') || s.starts_with('.') || s.starts_with('~') {
         return false;
     }
     match s.split_once(':') {
+        Some((name, _)) if cfg!(windows) && name.len() == 1 => false,
         Some((name, _)) => valid_name(name),
         None => false,
     }
@@ -775,6 +777,7 @@ mod tests {
         assert!(!is_cloud_path(Path::new("/home/a:b")));
         assert!(!is_cloud_path(Path::new("./x:y")));
         assert!(!is_cloud_path(Path::new("photos")));
+        assert_eq!(is_cloud_path(Path::new(r"C:\Users\me")), !cfg!(windows), "a drive letter on Windows");
         assert_eq!(join("gdrive:", "a/b"), "gdrive:a/b");
         assert_eq!(join("gdrive:Photos", "a"), "gdrive:Photos/a");
         assert_eq!(destination("gdrive:Photos", "B", "gdrive:Photos/x/y.jpg"), "gdrive:Photos/dupes-found/B/x/y.jpg");

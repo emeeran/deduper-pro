@@ -492,7 +492,10 @@ fn scan_inner(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progre
     for (i, g) in groups.iter_mut().enumerate() {
         g.id = i;
     }
-    result.folders = find_duplicate_folders(&files, &ex.groups, &opts.roots, &outside);
+    // The files carry resolved paths, so the roots must too (a relative path, or one through a link).
+    let roots: Vec<Root> =
+        opts.roots.iter().map(|r| Root { path: crate::sys::canonical(&r.path).unwrap_or_else(|_| r.path.clone()), reference: r.reference }).collect();
+    result.folders = find_duplicate_folders(&files, &ex.groups, &roots, &outside);
     result.files = files;
     result.groups = groups;
     result.stats.elapsed_ms = t0.elapsed().as_millis() as u64;

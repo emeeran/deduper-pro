@@ -117,7 +117,8 @@ pub fn move_destination(dir: &Path, batch: &str, src: &Path) -> PathBuf {
     let mut dst = dir.join(batch);
     for c in src.components() {
         match c {
-            Component::RootDir => {}
+            // `..` (possible in an imported list) must not lead out of the batch folder.
+            Component::RootDir | Component::ParentDir => {}
             // Joining a drive or share as it is would replace the whole path: it becomes a folder
             // (`C`, or `server\share`).
             Component::Prefix(p) => match p.kind() {
@@ -288,6 +289,7 @@ mod path_tests {
     #[cfg(unix)]
     fn a_moved_file_keeps_its_folders_under_the_batch() {
         assert_eq!(move_destination(Path::new("/d"), "b", Path::new("/home/me/a.txt")), Path::new("/d/b/home/me/a.txt"));
+        assert_eq!(move_destination(Path::new("/d"), "b", Path::new("/../../a.txt")), Path::new("/d/b/a.txt"));
     }
 
     #[test]
