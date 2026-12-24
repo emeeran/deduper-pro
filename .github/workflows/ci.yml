@@ -60,7 +60,10 @@ jobs:
           if otool -L $C/MacOS/deduper $C/MacOS/deduper-gtk $C/Frameworks/*.dylib $C/Resources/lib/gdk-pixbuf-2.0/*/loaders/*.so | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
           # The window opens and stays up (a missing library or schema would end it at once).
           $C/MacOS/deduper-app > "$RUNNER_TEMP/app.log" 2>&1 &
-          sleep 15; cat "$RUNNER_TEMP/app.log"; kill -0 $! && kill $!
+          app=$!
+          sleep 15; cat "$RUNNER_TEMP/app.log"
+          kill -0 $app
+          kill $app
           if grep "Failed to load icon" "$RUNNER_TEMP/app.log"; then exit 1; fi
       - uses: actions/upload-artifact@v6
         with:
