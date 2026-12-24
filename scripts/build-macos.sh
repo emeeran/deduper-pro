@@ -32,6 +32,8 @@ GDK_PIXBUF_MODULEDIR="$PIX" gdk-pixbuf-query-loaders \
 grep -q '^"@CONTENTS@.*svg' "$C/Resources/lib/loaders.cache.in"
 args=(); for f in "$LOADERS"/*.so; do args+=(-x "$f"); done
 dylibbundler -of -b -cd -ns "${args[@]}" -d "$C/Frameworks" -p @executable_path/../Frameworks/ -s "$BREW/lib"
+# A loader built as a library still carries its Homebrew path as its own name.
+for f in "$LOADERS"/*.so; do install_name_tool -id "@executable_path/../Resources/lib/gdk-pixbuf-2.0/$PIXVER/loaders/$(basename "$f")" "$f"; done
 # A library that had several search paths now has the same one several times, which macOS refuses.
 RPATH=@executable_path/../Frameworks/
 for f in "$LOADERS"/*.so "$C"/Frameworks/*.dylib "$C"/MacOS/deduper*; do
