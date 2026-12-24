@@ -37,6 +37,77 @@ jobs:
           path: ${{ runner.temp }}/gui-shots
           if-no-files-found: ignore
 
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p deduper-core
+      - run: cargo build --release
+        env:
+          LIBRARY_PATH: /opt/homebrew/lib
+      - run: ./scripts/build-macos.sh
+      - name: Start the bundled app and command line tool
+        run: |
+          C=target/macos/Deduper.app/Contents
+          $C/MacOS/deduper --version
+          mkdir -p "$RUNNER_TEMP/s" && printf a > "$RUNNER_TEMP/s/1" && printf a > "$RUNNER_TEMP/s/2"
+          # Exit code 1: duplicates found.
+          $C/MacOS/deduper scan --min-size 0 "$RUNNER_TEMP/s" || [ $? = 1 ]
+          # No dylib may still come from Homebrew.
+          ! otool -L $C/MacOS/deduper-gtk $C/Frameworks/*.dylib | grep -E '/opt/homebrew|/usr/local'
+          # The window opens and stays up (a missing library or schema would end it at once).
+          $C/MacOS/deduper-app > "$RUNNER_TEMP/app.log" 2>&1 &
+          sleep 15; cat "$RUNNER_TEMP/app.log"; kill -0 $! && kill $!
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-dmg
+          path: target/macos/*.dmg
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-python
+      - run: cargo test --release -p deduper-core
+      - run: cargo build --release
+      - run: ./scripts/build-windows.sh
+      - name: Start the bundled app and command line tool
+        run: |
+          B=target/windows/Deduper/bin
+          T=$(cygpath -u "$RUNNER_TEMP")
+          $B/deduper.exe --version
+          mkdir -p "$T/s" && printf a > "$T/s/1" && printf a > "$T/s/2"
+          # Exit code 1: duplicates found.
+          $B/deduper.exe scan --min-size 0 "$(cygpath -w "$T/s")" || [ $? = 1 ]
+          # The bundle runs without MSYS2 on the PATH, and the window stays up.
+          PATH=/c/Windows/System32:/c/Windows $B/deduper-gtk.exe > "$T/app.log" 2>&1 &
+          sleep 20; cat "$T/app.log"; kill -0 $! && kill $!
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-installer
+          path: |
+            target/windows/*.exe
+            target/windows/*.zip
+
   deny:
     runs-on: ubuntu-24.04
     steps:

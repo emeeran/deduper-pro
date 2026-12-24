@@ -26,6 +26,7 @@ fn root(p: &Path, reference: bool) -> Root {
 }
 
 #[test]
+#[cfg(unix)]
 fn finds_exact_duplicates_and_skips_links() {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();

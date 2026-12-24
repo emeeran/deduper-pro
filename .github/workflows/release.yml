@@ -25,3 +25,46 @@ jobs:
           files: |
             target/deb/*.deb
             target/rpm/*.rpm
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+        env:
+          LIBRARY_PATH: /opt/homebrew/lib
+      - run: ./scripts/build-macos.sh
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: target/macos/*.dmg
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            zip
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-python
+      - run: cargo build --release
+      - run: ./scripts/build-windows.sh
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            target/windows/*.exe
+            target/windows/*.zip

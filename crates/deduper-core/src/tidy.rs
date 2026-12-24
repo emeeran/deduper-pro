@@ -7,7 +7,6 @@ use crate::scan::{build_globset, is_system_path};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +42,7 @@ pub fn find(opts: &ScanOptions) -> Vec<TidyItem> {
         if r.reference {
             continue; // protected folders are never changed
         }
-        let dev = fs::metadata(&r.path).map(|m| m.dev()).unwrap_or(0);
+        let dev = fs::metadata(&r.path).map(|m| crate::sys::device(&m, &r.path)).unwrap_or(0);
         walk(&r.path, true, dev, opts, &ex, &mut out);
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -77,7 +76,7 @@ fn walk(dir: &Path, is_root: bool, dev: u64, opts: &ScanOptions, ex: &globset::G
                 out.push(TidyItem { path: p.clone(), kind: TidyKind::BrokenLink, target: fs::read_link(&p).ok() });
             }
         } else if ft.is_dir() {
-            if opts.stay_on_filesystem && md.dev() != dev {
+            if opts.stay_on_filesystem && crate::sys::device(&md, &p) != dev {
                 empty = false;
                 continue;
             }

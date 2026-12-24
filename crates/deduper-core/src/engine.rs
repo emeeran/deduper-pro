@@ -104,34 +104,7 @@ pub fn scan(opts: &ScanOptions, cancel: &AtomicBool, progress: &(dyn Fn(Progress
     })
 }
 
-/// Idle CPU scheduling (the thread runs only on time nothing else wants), falling back to nice 10,
-/// and the idle I/O class, for the calling thread. Tools it starts (ffmpeg, fpcalc, pdftotext)
-/// inherit both. Linux; errors are ignored.
-fn lower_priority() {
-    unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
-        let param = libc::sched_param { sched_priority: 0 };
-        libc::sched_setscheduler(0, libc::SCHED_IDLE, &param);
-        // ioprio_set(IOPRIO_WHO_PROCESS, tid, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0))
-        const IOPRIO_CLASS_IDLE: libc::c_long = 3;
-        const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
-        libc::syscall(libc::SYS_ioprio_set, 1 as libc::c_long, tid as libc::c_long, IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT);
-    }
-}
-
-/// Memory state from /proc: (available, total) in kB, and the share of the last 10 s in which
-/// every task was stalled waiting for memory (PSI "full avg10", in percent; 0 without PSI).
-fn memory_state() -> Option<(u64, u64, f32)> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let field = |name: &str| info.lines().find_map(|l| l.strip_prefix(name)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
-    let (avail, total) = (field("MemAvailable:")?, field("MemTotal:")?);
-    let stall = std::fs::read_to_string("/proc/pressure/memory")
-        .ok()
-        .and_then(|p| p.lines().find(|l| l.starts_with("full"))?.split_whitespace().find_map(|w| w.strip_prefix("avg10=")?.parse().ok()))
-        .unwrap_or(0.0);
-    Some((avail, total, stall))
-}
+use crate::sys::{lower_priority, memory_state};
 
 /// Whether to slow down: below 5% available memory or stalling, until back above 10% and calm.
 fn memory_tight(was: bool, (avail, total, stall): (u64, u64, f32)) -> bool {
@@ -639,6 +612,7 @@ mod pressure_tests {
     use super::memory_tight;
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn low_priority_threads_run_in_the_idle_class() {
         let policy = std::thread::spawn(|| {
             super::lower_priority();

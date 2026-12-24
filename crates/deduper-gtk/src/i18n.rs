@@ -6,6 +6,8 @@ use std::os::raw::c_char;
 
 const DOMAIN: &str = "deduper";
 
+// glibc has gettext built in; elsewhere it is libintl, which GTK already depends on.
+#[cfg_attr(not(target_os = "linux"), link(name = "intl"))]
 extern "C" {
     fn gettext(msgid: *const c_char) -> *mut c_char;
     fn bindtextdomain(domain: *const c_char, dir: *const c_char) -> *mut c_char;

@@ -118,7 +118,7 @@ fn truthy(s: &str) -> bool {
 /// when the review is refreshed. Spreadsheets that save with `;` or tabs are understood.
 pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
     use crate::model::{Category, FileEntry, Group, Root};
-    use std::os::unix::fs::MetadataExt;
+    use crate::sys::MetaExt;
     let first = text.trim_start_matches('\u{feff}').lines().next().unwrap_or("");
     let sep = [',', ';', '\t'].into_iter().max_by_key(|c| first.matches(*c).count()).unwrap_or(',');
     let rows = parse_csv(text, sep);
@@ -157,7 +157,7 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
             None => {
                 let md = if cloud { None } else { std::fs::symlink_metadata(&p).ok() };
                 let mtime_csv: Option<i64> = get(&row, c_mtime).parse().ok();
-                let disk_mtime = md.as_ref().map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec());
+                let disk_mtime = md.as_ref().map(|m| m.mtime_ns());
                 let cat = match get(&row, c_cat).as_str() {
                     "document" => Category::Document,
                     "ebook" => Category::Ebook,
@@ -172,17 +172,18 @@ pub fn from_csv(text: &str, title: &str) -> Result<SavedReview, String> {
                 media.height = get(&row, c_h).parse().ok();
                 media.duration_s = get(&row, c_dur).parse().ok();
                 media.bitrate_kbps = get(&row, c_br).parse().ok();
+                let id = md.as_ref().map(|m| crate::sys::file_id(m, &p)).unwrap_or((0, 0));
                 files.push(FileEntry {
                     path: p.clone().into(),
                     size,
-                    dev: md.as_ref().map(|m| m.dev()).unwrap_or(0),
+                    dev: id.0,
                     // A missing file gets an impossible inode, so the re-check treats it as gone.
-                    ino: md.as_ref().map(|m| m.ino()).unwrap_or(0),
-                    nlink: md.as_ref().map(|m| m.nlink().min(u32::MAX as u64) as u32).unwrap_or(1),
+                    ino: id.1,
+                    nlink: md.as_ref().map(|m| m.links().min(u32::MAX as u64) as u32).unwrap_or(1),
                     // Without a recorded time, the file as it is now is what was reviewed.
                     mtime_ns: mtime_csv.or(disk_mtime).unwrap_or(0),
-                    ctime_ns: md.as_ref().map(|m| m.ctime() * 1_000_000_000 + m.ctime_nsec()).unwrap_or(0),
-                    mode: md.as_ref().map(|m| m.mode()).unwrap_or(0o100644),
+                    ctime_ns: md.as_ref().map(|m| m.ctime_ns()).unwrap_or(0),
+                    mode: md.as_ref().map(|m| m.unix_mode()).unwrap_or(0o100644),
                     category: cat,
                     reference: truthy(&get(&row, c_prot)),
                     root: 0,

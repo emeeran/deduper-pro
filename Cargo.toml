@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/deduper-core", "crates/deduper-cli", "crates/deduper-gtk"]
+members = ["crates/deduper-core", "crates/deduper-cli", "crates/deduper-gtk", "crates/deduper-android"]
+# The Android bridge is built by the Android app (android/), not with the desktop programs.
+default-members = ["crates/deduper-core", "crates/deduper-cli", "crates/deduper-gtk"]
 
 [workspace.package]
 version = "0.3.0"

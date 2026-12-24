@@ -19,6 +19,19 @@ pub fn reveal(path: &Path) {
     if deduper_core::cloud::is_cloud_path(path) {
         return;
     }
+    // Finder and Explorer select the file themselves when asked on the command line.
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("open").arg("-R").arg(path).spawn().is_ok() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        if std::process::Command::new("explorer").arg(arg).spawn().is_ok() {
+            return;
+        }
+    }
     let uri = gio::File::for_path(path).uri();
     let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE);
     if let Ok(conn) = conn {

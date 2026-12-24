@@ -209,7 +209,9 @@ fn general_page(app: &Rc<App>) -> adw::PreferencesPage {
     // The switch waits for its answer; `showing` keeps that from counting as a change.
     let showing = Rc::new(Cell::new(false));
     sw.set_sensitive(false);
-    if which("systemctl").is_none() {
+    if !cfg!(target_os = "linux") {
+        sw.set_subtitle("Available on Linux only for now");
+    } else if which("systemctl").is_none() {
         sw.set_subtitle("Needs systemd");
     } else {
         let (tx, rx) = async_channel::bounded(1);

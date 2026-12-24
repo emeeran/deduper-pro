@@ -2,11 +2,12 @@
 //! touched and marked done after, so a crash mid-batch can be resumed or rolled back.
 use crate::exact::files_identical;
 use crate::plan::{Action, Plan, PlanOp};
+use crate::sys::MetaExt;
+pub use crate::trash::trash_file;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -104,22 +105,6 @@ fn mark_ops(journal: &mut Journal, batch: i64, seqs: &mut Vec<i64>, state: &str)
     tx.commit()
 }
 
-/// A file trashed from `src` (found by inode in the trash of its drive).
-fn find_in_trash(src: &Path, ino: u64) -> Option<PathBuf> {
-    use std::os::unix::fs::DirEntryExt;
-    let trash = trash_dir_for(src.parent()?).ok()?;
-    let name = src.file_name()?.to_string_lossy().into_owned();
-    let numbered = format!("{}.", name);
-    fs::read_dir(trash.join("files"))
-        .ok()?
-        .flatten()
-        .find(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            (n == name || n.starts_with(&numbered)) && e.ino() == ino
-        })
-        .map(|e| e.path())
-}
-
 /// Settle ops a crash left "pending": a change that reached the disk becomes "done" (so undo puts
 /// it back), one that never happened loses its row. Undecidable ones stay pending.
 fn reconcile_pending(journal: &mut Journal, batch: i64, action: &str) -> anyhow::Result<()> {
@@ -149,12 +134,12 @@ fn reconcile_pending(journal: &mut Journal, batch: i64, action: &str) -> anyhow:
             "trash" => match (&here, &dst, ino) {
                 (Some(_), d, _) => {
                     if let Some(d) = d {
-                        release_orphan_info(&src, Path::new(d));
+                        crate::trash::release_orphan_info(&src, Path::new(d));
                     }
                     V::NotDone
                 }
                 (None, Some(d), _) if Path::new(d).symlink_metadata().is_ok() => V::Done(None),
-                (None, _, Some(i)) => find_in_trash(&src, i as u64).map(|p| V::Done(Some(p))).unwrap_or(V::Unknown),
+                (None, _, Some(i)) => crate::trash::find(&src, i as u64).map(|p| V::Done(Some(p))).unwrap_or(V::Unknown),
                 _ => V::Unknown,
             },
             // Not undoable, but the history should count what was removed.
@@ -166,7 +151,7 @@ fn reconcile_pending(journal: &mut Journal, batch: i64, action: &str) -> anyhow:
                 }
             }
             "hardlink" => match (&here, fs::metadata(&keeper)) {
-                (Some(s), Ok(k)) if s.dev() == k.dev() && s.ino() == k.ino() => V::Done(None),
+                (Some(s), Ok(k)) if crate::sys::file_id(s, &src) == crate::sys::file_id(&k, Path::new(&keeper)) => V::Done(None),
                 (Some(_), _) => V::NotDone,
                 _ => V::Unknown,
             },
@@ -357,140 +342,6 @@ impl Journal {
     }
 }
 
-/// Find (or create) the freedesktop trash for a path: home trash on the same filesystem,
-/// otherwise `$topdir/.Trash-$uid` on the file's own volume.
-pub fn trash_dir_for(src: &Path) -> std::io::Result<PathBuf> {
-    let dev = fs::symlink_metadata(src)?.dev();
-    let home_trash = crate::paths::data_home().map(|d| d.join("Trash"));
-    if let Some(ht) = &home_trash {
-        let _ = fs::create_dir_all(ht.join("files"));
-        let _ = fs::create_dir_all(ht.join("info"));
-        if fs::metadata(ht).map(|m| m.dev() == dev).unwrap_or(false) {
-            return Ok(ht.clone());
-        }
-    }
-    // Walk up to the mount point.
-    let mut top = src.parent().unwrap_or(Path::new("/")).to_path_buf();
-    while let Some(p) = top.parent() {
-        if fs::metadata(p).map(|m| m.dev() != dev).unwrap_or(true) {
-            break;
-        }
-        top = p.to_path_buf();
-    }
-    let uid = unsafe { libc::getuid() };
-    let t = top.join(format!(".Trash-{}", uid));
-    fs::create_dir_all(t.join("files"))?;
-    fs::create_dir_all(t.join("info"))?;
-    Ok(t)
-}
-
-fn url_encode_path(p: &Path) -> String {
-    let mut s = String::new();
-    for b in p.to_string_lossy().as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => s.push(*b as char),
-            _ => s.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    s
-}
-
-fn local_iso_time() -> String {
-    let secs = now();
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut tm) };
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
-}
-
-/// Move a file to the trash; returns the path of the trashed file.
-pub fn trash_file(src: &Path) -> std::io::Result<PathBuf> {
-    let slot = reserve_trash(src)?;
-    fs::File::open(&slot.info)?.sync_all()?;
-    slot.fill(src)
-}
-
-/// A name taken in the Trash: its `.trashinfo` is written (not yet synced) and `dst` is where the
-/// file goes. The info file is the reservation, so names never collide.
-struct TrashSlot {
-    info: PathBuf,
-    dst: PathBuf,
-}
-
-impl TrashSlot {
-    /// Move the file in; on failure the reservation is released.
-    fn fill(self, src: &Path) -> std::io::Result<PathBuf> {
-        match fs::rename(src, &self.dst) {
-            Ok(()) => Ok(self.dst),
-            Err(e) => {
-                self.release();
-                Err(e)
-            }
-        }
-    }
-
-    fn release(self) {
-        let _ = fs::remove_file(&self.info);
-    }
-}
-
-fn reserve_trash(src: &Path) -> std::io::Result<TrashSlot> {
-    let trash = trash_dir_for(src)?;
-    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let mut i = 0;
-    loop {
-        let candidate = if i == 0 { name.clone() } else { format!("{}.{}", name, i) };
-        let info = trash.join("info").join(format!("{}.trashinfo", candidate));
-        match fs::OpenOptions::new().write(true).create_new(true).open(&info) {
-            Ok(mut f) => {
-                if let Err(e) = writeln!(f, "[Trash Info]\nPath={}\nDeletionDate={}", url_encode_path(src), local_iso_time()) {
-                    let _ = fs::remove_file(&info);
-                    return Err(e);
-                }
-                return Ok(TrashSlot { info, dst: trash.join("files").join(&candidate) });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => i += 1,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Make freshly written `.trashinfo` files durable: one `syncfs` per Trash drive instead of an
-/// fsync per file (falls back to per-file fsync where syncfs fails).
-fn sync_trash_infos(slots: &[&TrashSlot]) {
-    use std::os::unix::io::AsRawFd;
-    let mut dirs: Vec<&Path> = slots.iter().filter_map(|s| s.info.parent()).collect();
-    dirs.sort();
-    dirs.dedup();
-    for dir in dirs {
-        let synced = fs::File::open(dir).map(|d| unsafe { libc::syncfs(d.as_raw_fd()) } == 0).unwrap_or(false);
-        if !synced {
-            for s in slots.iter().filter(|s| s.info.parent() == Some(dir)) {
-                if let Ok(f) = fs::File::open(&s.info) {
-                    let _ = f.sync_all();
-                }
-            }
-        }
-    }
-}
-
-/// Remove the `.trashinfo` reserved for `src` at `dst` when the file never got there.
-fn release_orphan_info(src: &Path, dst: &Path) {
-    if dst.symlink_metadata().is_ok() {
-        return;
-    }
-    if let Some(info) = trash_info_for(dst) {
-        let ours = fs::read_to_string(&info).map(|t| t.lines().any(|l| l == format!("Path={}", url_encode_path(src)))).unwrap_or(false);
-        if ours {
-            let _ = fs::remove_file(info);
-        }
-    }
-}
-
-fn trash_info_for(trashed: &Path) -> Option<PathBuf> {
-    let name = trashed.file_name()?.to_string_lossy().into_owned();
-    Some(trashed.parent()?.parent()?.join("info").join(format!("{}.trashinfo", name)))
-}
-
 fn copy_preserving(src: &Path, dst: &Path) -> std::io::Result<()> {
     let tmp = dst.with_file_name(format!(".{}.deduper-part", dst.file_name().unwrap_or_default().to_string_lossy()));
     fs::copy(src, &tmp)?;
@@ -531,8 +382,7 @@ fn unchanged(op: &PlanOp) -> Result<(), String> {
     if !md.file_type().is_file() {
         return Err("no longer a regular file".into());
     }
-    let mtime = md.mtime() * 1_000_000_000 + md.mtime_nsec();
-    if md.len() != op.size || mtime != op.mtime_ns || md.ino() != op.ino {
+    if md.len() != op.size || md.mtime_ns() != op.mtime_ns || crate::sys::file_id(&md, &op.src).1 != op.ino {
         return Err("changed since the scan".into());
     }
     match fs::metadata(&op.keeper) {
@@ -567,14 +417,14 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
         let end = (start + CHUNK).min(plan.ops.len());
         // Trash: take every name and write every .trashinfo of the chunk first, then sync them once,
         // before the journal rows (which carry the destinations) and before any file moves.
-        let mut slots: Vec<Option<std::io::Result<TrashSlot>>> = (start..end).map(|_| None).collect();
+        let mut slots: Vec<Option<std::io::Result<crate::trash::Slot>>> = (start..end).map(|_| None).collect();
         if plan.action == Action::Trash {
             for (k, op) in plan.ops[start..end].iter().enumerate() {
                 if !cancel.load(Ordering::Relaxed) && unchanged(op).is_ok() {
-                    slots[k] = Some(reserve_trash(&op.src));
+                    slots[k] = Some(crate::trash::reserve(&op.src));
                 }
             }
-            sync_trash_infos(&slots.iter().filter_map(|s| s.as_ref().and_then(|r| r.as_ref().ok())).collect::<Vec<_>>());
+            crate::trash::sync_infos(&slots.iter().filter_map(|s| s.as_ref().and_then(|r| r.as_ref().ok())).collect::<Vec<_>>());
         }
         {
             let tx = journal.conn.transaction()?;
@@ -642,7 +492,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     Some(Ok(slot)) => slot.fill(&op.src).map(Some),
                     Some(Err(e)) => Err(e),
                     // Changed between reserving and now: re-checked above, so not reached.
-                    None => trash_file(&op.src).map(Some),
+                    None => crate::trash::trash_file(&op.src).map(Some),
                 },
                 Action::Delete => fs::remove_file(&op.src).map(|_| None),
                 Action::Reflink => reflink_replace(&op.src, &op.keeper, op.mode, op.mtime_ns).map(|_| None),
@@ -651,7 +501,7 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
                     let made = if plan.action == Action::Hardlink {
                         fs::hard_link(&op.keeper, &tmp)
                     } else {
-                        fs::canonicalize(&op.keeper).and_then(|target| std::os::unix::fs::symlink(target, &tmp))
+                        crate::sys::canonical(&op.keeper).and_then(|target| crate::sys::symlink_file(&target, &tmp))
                     };
                     made.and_then(|_| fs::rename(&tmp, &op.src)).map(|_| None).inspect_err(|_| {
                         let _ = fs::remove_file(&tmp);
@@ -711,21 +561,13 @@ pub fn execute(plan: &Plan, journal: &mut Journal, cancel: &AtomicBool, progress
     Ok(rep)
 }
 
-/// Replace `src` with a copy-on-write clone of `keeper` (FICLONE), keeping src's mode and mtime.
+/// Replace `src` with a copy-on-write clone of `keeper` (FICLONE; clonefile on macOS), keeping src's mode and mtime.
 /// Fails cleanly (leaving src untouched) on file systems without clone support.
 pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::io::AsRawFd;
-    const FICLONE: libc::c_ulong = 0x4004_9409;
     let tmp = src.with_file_name(format!(".{}.deduper-clone", src.file_name().unwrap_or_default().to_string_lossy()));
     let res = (|| -> std::io::Result<()> {
-        let from = fs::File::open(keeper)?;
-        let to = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        // SAFETY: both descriptors are open for the duration of the call.
-        if unsafe { libc::ioctl(to.as_raw_fd(), FICLONE as _, from.as_raw_fd()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode & 0o7777))?;
+        let to = crate::sys::clone_into(keeper, &tmp)?;
+        crate::sys::set_mode(&tmp, mode & 0o7777)?;
         to.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime_ns.max(0) as u64))?;
         to.sync_all()?;
         fs::rename(&tmp, src)
@@ -735,7 +577,7 @@ pub fn reflink_replace(src: &Path, keeper: &Path, mode: u32, mtime_ns: i64) -> s
     }
     res.map_err(|e| {
         if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EXDEV) || e.raw_os_error() == Some(libc::EINVAL) {
-            std::io::Error::new(e.kind(), "this file system does not support copy-on-write clones (use btrfs, XFS or bcachefs)")
+            std::io::Error::new(e.kind(), format!("this file system does not support copy-on-write clones (use {})", crate::sys::CLONE_FILE_SYSTEMS))
         } else {
             e
         }
@@ -823,7 +665,7 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
                 } else {
                     move_file(&dst, &src).map_err(|e| e.to_string()).map(|_| {
                         if action == "trash" {
-                            if let Some(info) = trash_info_for(&dst) {
+                            if let Some(info) = crate::trash::info_for(&dst) {
                                 let _ = fs::remove_file(info);
                             }
                         }
@@ -836,8 +678,7 @@ pub fn undo(journal: &mut Journal, batch_id: i64) -> anyhow::Result<UndoReport> 
                 let tmp = src.with_file_name(format!(".{}.deduper-restore", src.file_name().unwrap_or_default().to_string_lossy()));
                 (|| -> std::io::Result<()> {
                     fs::copy(&keeper, &tmp)?;
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+                    crate::sys::set_mode(&tmp, mode)?;
                     let f = fs::OpenOptions::new().write(true).open(&tmp)?;
                     let t = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(mtime.max(0) as u64);
                     f.set_modified(t)?;
