@@ -547,6 +547,14 @@ def test_apply_an_edited_csv_export():
     assert want and gone == want, (gone, want)
     assert not any(rel(r["path"]) in gone for r in rows if r["group"] == sel_groups[0]), "unticked group was touched"
 
+def test_version_and_help_succeed_and_unknown_options_do_not():
+    for args in (["--version"], ["-V"], ["scan", "--version"]):
+        assert sh(*args, check=0).stdout.startswith("deduper ")
+    for args in (["--help"], ["scan", "--help"]):
+        assert "scan" in sh(*args, check=0).stdout
+    sh("--bogus", check=2)
+    sh("scan", "--bogus", check=2)
+
 # ---------------------------------------------------------------- runner
 
 def main():
